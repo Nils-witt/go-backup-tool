@@ -618,6 +618,9 @@ export interface GPGKeyJSON {
   expired: boolean;
   disabled: boolean;
   can_encrypt: boolean;
+  // unsupported_algorithms name subkeys this gpg doesn't implement, e.g.
+  // "Kyber" on GnuPG older than 2.5: why the key can't encrypt.
+  unsupported_algorithms: string[];
 }
 
 // GPGKeyListJSON mirrors gpgKeyListJSON (GET /api/gpg-keys). homedir is ""
