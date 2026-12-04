@@ -173,3 +173,20 @@ jobs:
           # golangci-lint is on PATH, so keep a local install close to this.)
           version: v2.15.0
           args: --timeout 5m
+
+  # docs/prometheus/alerts.yaml must load in Prometheus and fire as its
+  # tests in alerts_test.yaml expect.
+  prometheus-rules:
+    name: Prometheus rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Pinned so a new Prometheus release can't break CI unannounced.
+      - name: promtool test rules
+        run: >-
+          docker run --rm -v "$PWD/docs/prometheus:/rules:ro" -w /rules
+          --entrypoint promtool prom/prometheus:v3.16.0
+          test rules alerts_test.yaml
