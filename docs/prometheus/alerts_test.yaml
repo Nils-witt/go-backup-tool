@@ -1,0 +1,151 @@
+# Unit tests for alerts.yaml: promtool test rules alerts_test.yaml
+rule_files:
+  - alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: down, failed and incomplete jobs, failed targets and receivers, stale receivers
+    interval: 1m
+    input_series:
+      - series: 'up{job="go-backup-tool", instance="a:9090"}'
+        values: "0x10"
+      - series: 'go_backup_tool_job_state{job="go-backup-tool", instance="a:9090", backup_job="db", kind="backup"}'
+        values: "4x10"
+      - series: 'go_backup_tool_job_state{job="go-backup-tool", instance="a:9090", backup_job="files", kind="backup"}'
+        values: "3x10"
+      - series: 'go_backup_tool_job_state{job="go-backup-tool", instance="a:9090", backup_job="ok", kind="backup"}'
+        values: "2x10"
+      - series: 'go_backup_tool_target_state{job="go-backup-tool", instance="a:9090", backup_job="db", server="nas", bucket="b", kind="local"}'
+        values: "4x10"
+      - series: 'go_backup_tool_receiver_state{job="go-backup-tool", instance="a:9090", receiver="r", kind="backup"}'
+        values: "4x10"
+      - series: 'go_backup_tool_receiver_stale{job="go-backup-tool", instance="a:9090", receiver="r"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GoBackupToolDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: GoBackupToolDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: go-backup-tool, instance: "a:9090"}
+            exp_annotations:
+              summary: go-backup-tool on a:9090 is down
+              description: >-
+                Prometheus couldn't scrape a:9090 for 5 minutes. While it's
+                down, no backup job runs there and no receiver accepts uploads.
+      - eval_time: 6m
+        alertname: BackupJobFailed
+        exp_alerts:
+          - exp_labels: {severity: critical, job: go-backup-tool, instance: "a:9090", backup_job: db, kind: backup}
+            exp_annotations:
+              summary: Backup job db failed on a:9090
+              description: >-
+                The last run of db reached no target, or produced none of its
+                files. See the dashboard's job log for the error.
+      - eval_time: 1m
+        alertname: BackupJobIncomplete
+        exp_alerts:
+          - exp_labels: {severity: warning, job: go-backup-tool, instance: "a:9090", backup_job: files, kind: backup}
+            exp_annotations:
+              summary: Backup job files was incomplete on a:9090
+              description: >-
+                The last run of files reached some targets but not all, or
+                produced some of its files but not all.
+      - eval_time: 1m
+        alertname: BackupTargetFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: go-backup-tool, instance: "a:9090", backup_job: db, server: nas, bucket: b, kind: local}
+            exp_annotations:
+              summary: Target nas/b of db failed on a:9090
+              description: >-
+                The last upload of db to nas/b failed. Failed uploads are
+                retried in the background.
+      - eval_time: 1m
+        alertname: ReceiverFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: go-backup-tool, instance: "a:9090", receiver: r, kind: backup}
+            exp_annotations:
+              summary: Receiver r on a:9090 failed
+              description: >-
+                The last upload to r failed. See the dashboard's receiver log
+                for the reason.
+      - eval_time: 1m
+        alertname: ReceiverStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: go-backup-tool, instance: "a:9090", receiver: r}
+            exp_annotations:
+              summary: Receiver r on a:9090 is stale
+              description: >-
+                r hasn't received a file for longer than its stale-after. Check
+                the instance that sends to it.
+
+  # Times are seconds since the test's start (time() is 0 at eval_time 0).
+  # Every job runs every 10m (interval 600s), so 2 * interval is 20m.
+  - name: backups too old
+    interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="go-backup-tool", instance="a:9090"}'
+        values: "0x60"
+      - series: 'go_backup_tool_job_interval_seconds{job="go-backup-tool", instance="a:9090", backup_job="fresh"}'
+        values: "600x60"
+      - series: 'go_backup_tool_job_interval_seconds{job="go-backup-tool", instance="a:9090", backup_job="stuck"}'
+        values: "600x60"
+      - series: 'go_backup_tool_job_interval_seconds{job="go-backup-tool", instance="a:9090", backup_job="never"}'
+        values: "600x60"
+      # fresh succeeds every 10m; stuck last succeeded at 0 and never again;
+      # never hasn't had an ok run since the process started.
+      - series: 'go_backup_tool_job_last_success_timestamp_seconds{job="go-backup-tool", instance="a:9090", backup_job="fresh"}'
+        values: "0x9 600x9 1200x9 1800x9 2400x9 3000x10"
+      - series: 'go_backup_tool_job_last_success_timestamp_seconds{job="go-backup-tool", instance="a:9090", backup_job="stuck"}'
+        values: "0x60"
+    alert_rule_test:
+      # 19m after start: nothing is two intervals old yet.
+      - eval_time: 19m
+        alertname: BackupTooOld
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: BackupTooOld
+        exp_alerts:
+          - exp_labels: {severity: critical, job: go-backup-tool, instance: "a:9090", backup_job: never}
+            exp_annotations:
+              summary: Backup job never has no recent successful run on a:9090
+              description: >-
+                never hasn't had an ok run for more than twice its interval
+                (counted from the process's start if it hasn't had one since).
+                Incomplete runs don't count as a success: they missed a target
+                or a file.
+          - exp_labels: {severity: critical, job: go-backup-tool, instance: "a:9090", backup_job: stuck}
+            exp_annotations:
+              summary: Backup job stuck has no recent successful run on a:9090
+              description: >-
+                stuck hasn't had an ok run for more than twice its interval
+                (counted from the process's start if it hasn't had one since).
+                Incomplete runs don't count as a success: they missed a target
+                or a file.
+
+  # Right after a restart (process_start_time_seconds jumps), a job has no
+  # last_success until its next ok run: no alert until twice its interval.
+  - name: restart gap
+    interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="go-backup-tool", instance="a:9090"}'
+        values: "3000x80"
+      - series: 'go_backup_tool_job_interval_seconds{job="go-backup-tool", instance="a:9090", backup_job="db"}'
+        values: "600x80"
+    alert_rule_test:
+      - eval_time: 69m
+        alertname: BackupTooOld
+        exp_alerts: []
+      - eval_time: 71m
+        alertname: BackupTooOld
+        exp_alerts:
+          - exp_labels: {severity: critical, job: go-backup-tool, instance: "a:9090", backup_job: db}
+            exp_annotations:
+              summary: Backup job db has no recent successful run on a:9090
+              description: >-
+                db hasn't had an ok run for more than twice its interval
+                (counted from the process's start if it hasn't had one since).
+                Incomplete runs don't count as a success: they missed a target
+                or a file.

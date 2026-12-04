@@ -1,0 +1,104 @@
+# Prometheus alerting rules for go-backup-tool's /metrics endpoint (see the
+# README's "Prometheus metrics"). Load them through rule_files: in
+# prometheus.yml. They assume the scrape job is named go-backup-tool; change
+# GoBackupToolDown's selector if yours isn't. Every other rule matches any
+# scrape job, by metric name.
+#
+# Backup jobs are labeled backup_job, since Prometheus reserves job for the
+# scrape job. State codes: 0 idle, 1 running, 2 ok, 3 incomplete, 4 failed.
+#
+# alerts_test.yaml tests these rules: promtool test rules alerts_test.yaml
+groups:
+  - name: go-backup-tool
+    rules:
+      - alert: GoBackupToolDown
+        expr: up{job="go-backup-tool"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: go-backup-tool on {{ $labels.instance }} is down
+          description: >-
+            Prometheus couldn't scrape {{ $labels.instance }} for 5 minutes.
+            While it's down, no backup job runs there and no receiver accepts
+            uploads.
+
+      - alert: BackupJobFailed
+        expr: go_backup_tool_job_state == 4
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Backup job {{ $labels.backup_job }} failed on {{ $labels.instance }}
+          description: >-
+            The last run of {{ $labels.backup_job }} reached no target, or
+            produced none of its files. See the dashboard's job log for the
+            error.
+
+      - alert: BackupJobIncomplete
+        expr: go_backup_tool_job_state == 3
+        labels:
+          severity: warning
+        annotations:
+          summary: Backup job {{ $labels.backup_job }} was incomplete on {{ $labels.instance }}
+          description: >-
+            The last run of {{ $labels.backup_job }} reached some targets but
+            not all, or produced some of its files but not all.
+
+      - alert: BackupTargetFailed
+        expr: go_backup_tool_target_state == 4
+        labels:
+          severity: warning
+        annotations:
+          summary: Target {{ $labels.server }}/{{ $labels.bucket }} of {{ $labels.backup_job }} failed on {{ $labels.instance }}
+          description: >-
+            The last upload of {{ $labels.backup_job }} to
+            {{ $labels.server }}/{{ $labels.bucket }} failed. Failed uploads
+            are retried in the background.
+
+      # last_success is tracked since the process started, so right after a
+      # restart there's none until the next ok run. The second half covers
+      # that gap: a job with no ok run since the start alerts once the
+      # process has been up for twice its interval.
+      - alert: BackupTooOld
+        expr: |
+          (
+            time() - go_backup_tool_job_last_success_timestamp_seconds
+              > 2 * go_backup_tool_job_interval_seconds
+          )
+          or
+          (
+            2 * go_backup_tool_job_interval_seconds
+              unless on (instance, job, backup_job) go_backup_tool_job_last_success_timestamp_seconds
+          )
+            < on (instance, job) group_left ()
+          (time() - process_start_time_seconds)
+        labels:
+          severity: critical
+        annotations:
+          summary: Backup job {{ $labels.backup_job }} has no recent successful run on {{ $labels.instance }}
+          description: >-
+            {{ $labels.backup_job }} hasn't had an ok run for more than twice
+            its interval (counted from the process's start if it hasn't had
+            one since). Incomplete runs don't count as a success: they missed
+            a target or a file.
+
+      - alert: ReceiverStale
+        expr: go_backup_tool_receiver_stale == 1
+        labels:
+          severity: warning
+        annotations:
+          summary: Receiver {{ $labels.receiver }} on {{ $labels.instance }} is stale
+          description: >-
+            {{ $labels.receiver }} hasn't received a file for longer than its
+            stale-after. Check the instance that sends to it.
+
+      - alert: ReceiverFailed
+        expr: go_backup_tool_receiver_state == 4
+        labels:
+          severity: warning
+        annotations:
+          summary: Receiver {{ $labels.receiver }} on {{ $labels.instance }} failed
+          description: >-
+            The last upload to {{ $labels.receiver }} failed. See the
+            dashboard's receiver log for the reason.

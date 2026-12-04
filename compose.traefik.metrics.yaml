@@ -1,0 +1,44 @@
+# Optional override on top of compose.traefik.yaml: also serves Prometheus
+# metrics at https://${BACKUP_HOST}/metrics through Traefik.
+#
+#   BACKUP_HOST=backup.example.com \
+#     docker compose -f compose.yaml -f compose.traefik.yaml \
+#       -f compose.traefik.metrics.yaml up -d
+#
+# Leave this file out and /metrics isn't routed at all; nothing below is then
+# needed. With it, the router reaches the container's metrics listener on
+# port 9090, which config.yaml must enable on all interfaces:
+#
+#   metrics:
+#     listen: ":9090"
+#
+# /metrics has no auth of its own, so this router only lets through clients
+# from an IP allowlist that also pass basic auth. Both are required; this
+# override refuses to start without them:
+#
+#   METRICS_ALLOWED_IPS   comma-separated IPs/CIDRs, e.g. 192.0.2.10/32,10.0.0.0/8
+#   METRICS_BASIC_AUTH    user:hash, from `htpasswd -nB prometheus`
+#
+# The bcrypt hash contains `$` signs, which compose would read as variables.
+# In a .env file, wrap the value in single quotes; exported in the shell, it
+# needs no escaping. Written into a compose file directly, every `$` must be
+# doubled to `$$`.
+#
+# The allowlist checks the client IP Traefik sees. If another proxy or load
+# balancer sits in front of Traefik, that's the proxy's IP: set
+# traefik.http.middlewares.go-backup-tool-metrics-allow.ipallowlist.ipstrategy.depth
+# to take the client's from X-Forwarded-For instead.
+services:
+  go-backup-tool:
+    labels:
+      traefik.http.routers.go-backup-tool-metrics.rule: Host(`${BACKUP_HOST:?set BACKUP_HOST to the public hostname}`) && Path(`/metrics`)
+      # Wins over the dashboard router's Host() rule.
+      traefik.http.routers.go-backup-tool-metrics.priority: "1000"
+      traefik.http.routers.go-backup-tool-metrics.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.go-backup-tool-metrics.tls: "true"
+      traefik.http.routers.go-backup-tool-metrics.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.go-backup-tool-metrics.middlewares: go-backup-tool-metrics-allow,go-backup-tool-metrics-auth
+      traefik.http.routers.go-backup-tool-metrics.service: go-backup-tool-metrics
+      traefik.http.middlewares.go-backup-tool-metrics-allow.ipallowlist.sourcerange: ${METRICS_ALLOWED_IPS:?set METRICS_ALLOWED_IPS to the IPs/CIDRs allowed to scrape /metrics}
+      traefik.http.middlewares.go-backup-tool-metrics-auth.basicauth.users: ${METRICS_BASIC_AUTH:?set METRICS_BASIC_AUTH to user:hash from htpasswd -nB}
+      traefik.http.services.go-backup-tool-metrics.loadbalancer.server.port: "9090"
