@@ -5,6 +5,11 @@ export function keyState(k: GPGKeyJSON): { state: string; label: string } {
   if (k.revoked) return { state: "failed", label: "revoked" };
   if (k.expired) return { state: "failed", label: "expired" };
   if (k.disabled) return { state: "failed", label: "disabled" };
+  if (!k.can_encrypt && k.unsupported_algorithms.length > 0)
+    return {
+      state: "incomplete",
+      label: `${k.unsupported_algorithms.join(", ")} needs GnuPG 2.5+`,
+    };
   if (!k.can_encrypt) return { state: "incomplete", label: "can't encrypt" };
   return { state: "ok", label: "usable" };
 }

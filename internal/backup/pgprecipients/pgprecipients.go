@@ -215,7 +215,7 @@ func fourOctetLength(data []byte, n int) (int, int, error) {
 
 // pkeskKeyID returns the recipient key ID of a PKESK packet body: stated
 // directly in version 3, derived from the fingerprint in version 6 (the
-// last eight octets of a v4 key's, the first eight of a v6 key's).
+// last eight octets of a v4 key's, the first eight of a v5 or v6 key's).
 func pkeskKeyID(body []byte) (string, bool) {
 	if len(body) == 0 {
 		return "", false
@@ -245,7 +245,9 @@ func pkeskKeyID(body []byte) (string, bool) {
 		}
 
 		keyVersion, fpr := body[2], body[3:2+n]
-		if keyVersion == 6 {
+		// A v5 key (LibrePGP, e.g. GnuPG's Kyber subkeys) has a v6 key's
+		// 32-octet fingerprint and key ID derivation.
+		if keyVersion == 5 || keyVersion == 6 {
 			return strings.ToUpper(hex.EncodeToString(fpr[:8])), true
 		}
 

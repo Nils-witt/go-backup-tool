@@ -44,6 +44,11 @@ type Key struct {
 	// CanEncrypt reports whether the key (or one of its subkeys) can
 	// currently encrypt — what a job's recipient needs.
 	CanEncrypt bool `json:"can_encrypt"`
+	// UnsupportedAlgorithms names the algorithm of each subkey this gpg
+	// lists as invalid because it doesn't implement that algorithm, e.g. a
+	// Kyber (ML-KEM) encryption subkey on GnuPG older than 2.5: why a key
+	// meant to encrypt can't.
+	UnsupportedAlgorithms []string `json:"unsupported_algorithms"`
 }
 
 // Keyring is the GPG keyring at Homedir ("" for gpg's own default, e.g.
@@ -213,11 +218,20 @@ func emailOf(uid string) string {
 	return ""
 }
 
-// algorithms names gpg's numeric public key algorithm ids (RFC 4880/9580).
+// algorithms names gpg's numeric public key algorithm ids: RFC 4880/9580's,
+// GnuPG's composite Kyber (ML-KEM + ECC, id 8, GnuPG 2.5+), and the
+// composite ML-KEM/ML-DSA ids of the OpenPGP PQC draft.
 var algorithms = map[string]string{
-	"1": "RSA", "2": "RSA", "3": "RSA", "16": "Elgamal", "17": "DSA",
-	"18": "ECDH", "19": "ECDSA", "22": "EdDSA", "25": "X25519", "27": "Ed25519",
+	"1": "RSA", "2": "RSA", "3": "RSA", "8": "Kyber", "16": "Elgamal", "17": "DSA",
+	"18": "ECDH", "19": "ECDSA", "22": "EdDSA", "25": "X25519", "26": "X448",
+	"27": "Ed25519", "28": "Ed448", "30": "ML-DSA-65+Ed25519", "31": "ML-DSA-87+Ed448",
+	"35": "ML-KEM-768+X25519", "36": "ML-KEM-1024+X448",
 }
+
+// postQuantumAlgorithms are the algorithm ids of algorithms's post-quantum
+// entries: ones an older gpg lists a subkey of as invalid ("i"), because
+// it doesn't implement them.
+var postQuantumAlgorithms = []string{"8", "30", "31", "35", "36"}
 
 // parseColons parses `gpg --with-colons --fixed-list-mode --list-keys`
 // output (see gpg's doc/DETAILS) into one Key per pub record.
@@ -255,7 +269,7 @@ func parseColons(out []byte) []Key {
 			}
 		case "sub":
 			if cur != nil {
-				cur.SubkeyIDs = append(cur.SubkeyIDs, f[4])
+				cur.addSubkey(f)
 			}
 
 			fprForPub = false
@@ -265,10 +279,20 @@ func parseColons(out []byte) []Key {
 	return keys
 }
 
+// addSubkey records the subkey of the sub record f on k.
+func (k *Key) addSubkey(f []string) {
+	k.SubkeyIDs = append(k.SubkeyIDs, f[4])
+
+	if f[1] == "i" && slices.Contains(postQuantumAlgorithms, f[3]) {
+		k.UnsupportedAlgorithms = append(k.UnsupportedAlgorithms, algorithms[f[3]])
+	}
+}
+
 func keyFromPub(f []string) Key {
 	key := Key{
 		KeyID: f[4], Algorithm: algorithms[f[3]], UserIDs: []string{}, SubkeyIDs: []string{},
-		Revoked: f[1] == "r", Expired: f[1] == "e",
+		UnsupportedAlgorithms: []string{},
+		Revoked:               f[1] == "r", Expired: f[1] == "e",
 	}
 
 	if key.Algorithm == "" {

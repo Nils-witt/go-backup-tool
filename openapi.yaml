@@ -3814,6 +3814,14 @@ components:
         can_encrypt:
           type: boolean
           description: Whether the key (or a subkey) can currently encrypt, as a job recipient needs.
+        unsupported_algorithms:
+          type: array
+          items:
+            type: string
+          description: >
+            Algorithms of subkeys the instance's gpg lists as invalid because it doesn't
+            implement them, e.g. "Kyber" on GnuPG older than 2.5: why a key that should
+            encrypt can't.
         subkey_ids:
           type: array
           items:
@@ -3821,7 +3829,7 @@ components:
           description: >
             Key IDs of the key's subkeys, revoked and expired ones included.
             A receiver file's `recipient_key_ids` usually name one of these.
-      required: [fingerprint, key_id, algorithm, length, created, user_ids, subkey_ids, revoked, expired, disabled, can_encrypt]
+      required: [fingerprint, key_id, algorithm, length, created, user_ids, subkey_ids, revoked, expired, disabled, can_encrypt, unsupported_algorithms]
 
     GPGKeyList:
       type: object

@@ -70,6 +70,11 @@ func resolveRecipient(keys []Key, recipient string) (string, error) {
 
 	switch len(matched) {
 	case 0:
+		if alg := unsupportedAlgorithm(keys, recipient); alg != "" {
+			return "", fmt.Errorf("%w %q: its key's %s subkey isn't supported by this gpg (post-quantum keys such as Kyber need GnuPG 2.5 or later)",
+				ErrRecipient, recipient, alg)
+		}
+
 		return "", fmt.Errorf("%w %q: no usable public key in the keyring matches it", ErrRecipient, recipient)
 	case 1:
 		return matched[0], nil
@@ -77,6 +82,20 @@ func resolveRecipient(keys []Key, recipient string) (string, error) {
 		return "", fmt.Errorf("%w %q matches %d keys (%s): name the recipient by fingerprint instead",
 			ErrRecipient, recipient, len(matched), strings.Join(matched, ", "))
 	}
+}
+
+// unsupportedAlgorithm returns the first algorithm this gpg doesn't
+// implement (see Key.UnsupportedAlgorithms) of a key that recipient names
+// but that can't encrypt, or "" if there's none: why recipient matched no
+// usable key, when that's it.
+func unsupportedAlgorithm(keys []Key, recipient string) string {
+	for _, key := range keys {
+		if !key.CanEncrypt && len(key.UnsupportedAlgorithms) > 0 && recipientMatches(key, recipient) {
+			return key.UnsupportedAlgorithms[0]
+		}
+	}
+
+	return ""
 }
 
 // usable reports whether key can encrypt right now.

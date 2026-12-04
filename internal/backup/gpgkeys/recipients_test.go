@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -63,6 +64,31 @@ func TestResolveRecipient(t *testing.T) {
 		case tt.want != "" && (err != nil || got != tt.want):
 			t.Errorf("resolveRecipient(%q) = %q, %v; want %q", tt.recipient, got, err, tt.want)
 		}
+	}
+}
+
+// TestResolveRecipientUnsupported checks that a recipient whose key this
+// gpg can't encrypt to, because it doesn't implement the key's algorithm,
+// gets an error saying so instead of "no usable public key".
+func TestResolveRecipientUnsupported(t *testing.T) {
+	t.Parallel()
+
+	kyber := Key{
+		Fingerprint:           "842C2F6879F26FD118097DFDD5738DA6755357F9",
+		KeyID:                 "D5738DA6755357F9",
+		UserIDs:               []string{"Backup <bck@example.com>"},
+		UnsupportedAlgorithms: []string{"Kyber"},
+	}
+
+	for _, recipient := range []string{kyber.Fingerprint, "bck@example.com"} {
+		_, err := resolveRecipient([]Key{kyber}, recipient)
+		if !errors.Is(err, ErrRecipient) || !strings.Contains(err.Error(), "Kyber subkey") || !strings.Contains(err.Error(), "GnuPG 2.5") {
+			t.Errorf("resolveRecipient(%q) error = %v, want an ErrRecipient naming the Kyber subkey and GnuPG 2.5", recipient, err)
+		}
+	}
+
+	if _, err := resolveRecipient([]Key{kyber}, "other@example.com"); err == nil || strings.Contains(err.Error(), "Kyber") {
+		t.Errorf("resolveRecipient(other) error = %v, want a plain no-match error", err)
 	}
 }
 
