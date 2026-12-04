@@ -24,6 +24,7 @@ import (
 	"nilswitt.dev/go-backup-tool/internal/backup/gpgkeys"
 	"nilswitt.dev/go-backup-tool/internal/backup/identity"
 	"nilswitt.dev/go-backup-tool/internal/backup/jobs"
+	"nilswitt.dev/go-backup-tool/internal/backup/metrics"
 	"nilswitt.dev/go-backup-tool/internal/backup/notify"
 	"nilswitt.dev/go-backup-tool/internal/backup/peerstatus"
 	"nilswitt.dev/go-backup-tool/internal/backup/periodic"
@@ -165,6 +166,11 @@ func openLogFile(path string) (*os.File, error) {
 // receiver.MonitorStaleReceivers) for any receivers: entry with
 // stale-after: set.
 //
+// If the config file sets metrics.listen:, Run serves Prometheus metrics
+// there (see metrics.Start), and likewise keeps running until ctx is
+// canceled so they stay scrapeable. Metrics alone don't let Run start
+// without any job, though: only the web UI can add one later.
+//
 // When args starts with a client subcommand ("health", "status"), Run
 // instead queries an already running instance and exits (see ctl.Run).
 func Run(args []string, stderr io.Writer) int {
@@ -225,6 +231,36 @@ func startWebUIIfConfigured(ctx context.Context, rc *config.RunConfig, deps webu
 	go receiver.MonitorStaleReceivers(ctx, deps.Receivers, deps.NotifyQueue, deps.Log)
 
 	return srv
+}
+
+// startMetricsIfConfigured starts the Prometheus /metrics server on
+// rc.Metrics.Listen (see metrics.Start), reading src at scrape time. It
+// returns nil, nil when metrics are off.
+func startMetricsIfConfigured(ctx context.Context, rc *config.RunConfig, src metrics.Sources, log *slog.Logger) (*metrics.Server, error) {
+	if !rc.Metrics.Enabled() {
+		return nil, nil
+	}
+
+	return metrics.Start(ctx, rc.Metrics.Listen, metrics.NewRegistry(src), log)
+}
+
+// serveUntilDone keeps the web UI and the metrics server (either may be nil)
+// up until ctx is done, then shuts them down. With neither running it
+// returns at once.
+func serveUntilDone(ctx context.Context, webSrv *webui.Server, metricsSrv *metrics.Server) {
+	if webSrv == nil && metricsSrv == nil {
+		return
+	}
+
+	<-ctx.Done()
+
+	if webSrv != nil {
+		webSrv.Shutdown()
+	}
+
+	if metricsSrv != nil {
+		metricsSrv.Shutdown()
+	}
 }
 
 // startStatusPush pushes this instance's status to the central instance
@@ -386,7 +422,7 @@ func runWithContext(ctx context.Context, args []string, stderr io.Writer) int {
 	go pruneRunLogs(ctx, stateDB, settingsManager, log)
 
 	// Without the web UI there's no way to add a job later, so nothing to
-	// stay running for.
+	// stay running for. A metrics listener alone doesn't change that.
 	if len(jobsManager.Names()) == 0 && rc.Listen == "" {
 		log.Error("no jobs to run: define at least one job, or set webui.enabled: true to run without any (and manage jobs there)")
 		return 2
@@ -401,6 +437,15 @@ func runWithContext(ctx context.Context, args []string, stderr io.Writer) int {
 
 	receivers, receiverStore, receiverManager, trustManager := newReceivers(ctx, rc, stateDB, notifications, log)
 	startStatusPush(ctx, rc, settingsManager, jobsManager, peerstatus.PusherDeps{Identity: serverIdentity, Status: statusStore, Receivers: receivers, ReceiverStatus: receiverStore, Log: log})
+
+	metricsSrv, err := startMetricsIfConfigured(ctx, rc, metrics.Sources{
+		Jobs:      statusStore.Snapshot,
+		Receivers: func() []status.ReceiverSnapshot { return receiver.Snapshots(receivers, receiverStore, log) },
+	}, log)
+	if err != nil {
+		log.Error("starting metrics", "err", err)
+		return 1
+	}
 
 	// Independent of the web UI: a daily report is useful for anyone
 	// monitoring receivers by inbox, not just those watching the dashboard.
@@ -432,17 +477,20 @@ func runWithContext(ctx context.Context, args []string, stderr io.Writer) int {
 	log.Info("starting jobs", "count", len(jobsManager.Names()))
 	jobsManager.Start(ctx)
 
-	if srv != nil {
-		// Keep the dashboard reachable — and jobs editable there — until
-		// the user stops the process, even once every one-shot job (no
-		// interval) has finished, instead of tearing it down the instant
-		// the backups complete.
-		<-ctx.Done()
-		srv.Shutdown()
-	}
+	// Keep the dashboard reachable — and jobs editable there — and the
+	// metrics scrapeable until the user stops the process, even once every
+	// one-shot job (no interval) has finished, instead of tearing them down
+	// the instant the backups complete.
+	serveUntilDone(ctx, srv, metricsSrv)
 
-	// Every schedule ends once ctx is done (a repeating job's) or its one
-	// run finished (a one-shot job's); wait for any run still in flight.
+	return waitForJobs(jobsManager, r, log)
+}
+
+// waitForJobs waits for every job's run still in flight and returns the
+// process's exit code: 1 if any run failed, 0 otherwise. Every schedule
+// ends once ctx is done (a repeating job's) or its one run finished (a
+// one-shot job's).
+func waitForJobs(jobsManager *jobs.Manager, r *pipeline.Runner, log *slog.Logger) int {
 	jobsManager.Wait()
 
 	if r.Failed() {

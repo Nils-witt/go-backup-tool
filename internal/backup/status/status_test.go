@@ -1,6 +1,7 @@
 package status
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -90,7 +91,7 @@ func TestNewStatusStoreStartsIdle(t *testing.T) {
 	}
 
 	j := snap[0]
-	if j.Name != "test" || j.State != StateIdle || j.Interval != "1m0s" {
+	if j.Name != "test" || j.State != StateIdle || j.Interval != "1m0s" || j.IntervalDuration != time.Minute {
 		t.Errorf("snapshot()[0] = %+v, want idle job %q with interval 1m0s", j, "test")
 	}
 
@@ -132,9 +133,92 @@ func TestStatusStoreLifecycleSuccess(t *testing.T) {
 		t.Errorf("job Size = %q, want %q", snap.Size, "2.0 KiB")
 	}
 
+	if snap.SizeBytes != 2048 {
+		t.Errorf("job SizeBytes = %d, want 2048", snap.SizeBytes)
+	}
+
+	if want := snap.LastEnd.Sub(snap.LastStart); snap.LastDuration != want {
+		t.Errorf("job LastDuration = %v, want %v", snap.LastDuration, want)
+	}
+
+	if snap.LastSuccess.IsZero() || !snap.LastSuccess.Equal(snap.LastEnd) {
+		t.Errorf("job LastSuccess = %v, want LastEnd %v", snap.LastSuccess, snap.LastEnd)
+	}
+
 	for i, tgt := range snap.Targets {
 		if tgt.State != StateOK {
 			t.Errorf("target[%d].State = %q, want ok", i, tgt.State)
+		}
+	}
+}
+
+// TestStatusStoreLastSuccessOnlyOnOK verifies that LastSuccess moves only
+// when a run ends ok: an incomplete or failed run after it leaves it at the
+// earlier ok run's end.
+func TestStatusStoreLastSuccessOnlyOnOK(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newTestStore()
+	boom := errors.New("boom")
+
+	store.Starting("test")
+	store.TargetDone("test", 0, nil)
+	store.TargetDone("test", 1, boom)
+
+	if got := store.Finished("test", boom, 1024, nil); got != StateIncomplete {
+		t.Fatalf("finished() = %q, want incomplete", got)
+	}
+
+	if got := store.Snapshot()[0].LastSuccess; !got.IsZero() {
+		t.Errorf("LastSuccess after an incomplete run = %v, want zero", got)
+	}
+
+	store.Starting("test")
+	store.TargetDone("test", 0, nil)
+	store.TargetDone("test", 1, nil)
+	store.Finished("test", nil, 2048, nil)
+
+	lastOK := store.Snapshot()[0].LastSuccess
+	if lastOK.IsZero() {
+		t.Fatal("LastSuccess after an ok run is zero")
+	}
+
+	for _, errs := range [][2]error{{nil, boom}, {boom, boom}} {
+		store.Starting("test")
+		store.TargetDone("test", 0, errs[0])
+		store.TargetDone("test", 1, errs[1])
+		store.Finished("test", boom, 0, nil)
+
+		if got := store.Snapshot()[0].LastSuccess; !got.Equal(lastOK) {
+			t.Errorf("LastSuccess after a %s run = %v, want unchanged %v", store.Snapshot()[0].State, got, lastOK)
+		}
+	}
+}
+
+// TestJobSnapshotJSONOmitsRawValues verifies that the raw values kept for
+// the metrics don't reach /api/status, /api/live or peer pushes.
+func TestJobSnapshotJSONOmitsRawValues(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newTestStore()
+	store.Starting("test")
+	store.TargetDone("test", 0, nil)
+	store.TargetDone("test", 1, nil)
+	store.Finished("test", nil, 2048, nil)
+
+	data, err := json.Marshal(store.Snapshot()[0])
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+
+	for _, key := range []string{"SizeBytes", "LastDuration", "LastSuccess", "IntervalDuration"} {
+		if _, ok := fields[key]; ok {
+			t.Errorf("JSON has %q, want it left out: %s", key, data)
 		}
 	}
 }
@@ -200,8 +284,12 @@ func TestStatusStoreLifecycleTotalFailure(t *testing.T) {
 		t.Errorf("job = {state: %q, error: %q}, want {failed, boom}", snap.State, snap.Error)
 	}
 
-	if snap.Size != "" {
-		t.Errorf("job Size = %q after every target failed, want empty (no successful write to report)", snap.Size)
+	if snap.Size != "" || snap.SizeBytes != 0 {
+		t.Errorf("job Size/SizeBytes = %q/%d after every target failed, want empty/0 (no successful write to report)", snap.Size, snap.SizeBytes)
+	}
+
+	if !snap.LastSuccess.IsZero() {
+		t.Errorf("job LastSuccess = %v after every target failed, want zero", snap.LastSuccess)
 	}
 
 	if snap.Targets[0].State != StateFailed || snap.Targets[1].State != StateFailed {
@@ -309,12 +397,17 @@ func TestStatusStoreSeedLastRunSuccess(t *testing.T) {
 		t.Errorf("job LastStart/LastEnd = %v/%v, want %v/%v", snap.LastStart, snap.LastEnd, start, end)
 	}
 
-	if snap.Duration != "5s" {
-		t.Errorf("job Duration = %q, want %q", snap.Duration, "5s")
+	if snap.Duration != "5s" || snap.LastDuration != 5*time.Second {
+		t.Errorf("job Duration/LastDuration = %q/%v, want %q/%v", snap.Duration, snap.LastDuration, "5s", 5*time.Second)
 	}
 
-	if snap.Size != "2.0 KiB" {
-		t.Errorf("job Size = %q, want %q", snap.Size, "2.0 KiB")
+	if snap.Size != "2.0 KiB" || snap.SizeBytes != 2048 {
+		t.Errorf("job Size/SizeBytes = %q/%d, want %q/2048", snap.Size, snap.SizeBytes, "2.0 KiB")
+	}
+
+	// Last success is tracked from this process's start only.
+	if !snap.LastSuccess.IsZero() {
+		t.Errorf("job LastSuccess = %v after seeding, want zero", snap.LastSuccess)
 	}
 }
 
@@ -545,5 +638,21 @@ func TestStatusStoreUpsertAndRemove(t *testing.T) {
 
 	if snap := s.Snapshot(); len(snap) != 1 || snap[0].Name != "b" {
 		t.Errorf("after Remove, Snapshot() = %+v", snap)
+	}
+}
+
+func TestStatusStoreUpsertInterval(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore([]*config.Config{{Name: "a", Interval: time.Hour}})
+
+	if got := s.Snapshot()[0].IntervalDuration; got != time.Hour {
+		t.Errorf("IntervalDuration = %v, want 1h", got)
+	}
+
+	s.Upsert(&config.Config{Name: "a"})
+
+	if got := s.Snapshot()[0]; got.IntervalDuration != 0 || got.Interval != "" {
+		t.Errorf("after dropping the interval: Interval/IntervalDuration = %q/%v, want \"\"/0", got.Interval, got.IntervalDuration)
 	}
 }

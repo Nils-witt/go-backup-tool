@@ -25,7 +25,7 @@ func Snapshots(receivers *Registry, store *status.ReceiverStore, log *slog.Logge
 	return snapshots
 }
 
-// annotateReceiverStaleness fills snap's StaleAfter/Stale fields from recv's
+// annotateReceiverStaleness fills snap's StaleAfter/StaleAfterDuration/Stale fields from recv's
 // current state on disk, for a receiver with stale-after: set; a no-op
 // otherwise. Stale mirrors staleReceiverMonitor.check's own condition — at
 // least one file received, and the most recent one older than
@@ -39,6 +39,7 @@ func annotateReceiverStaleness(snap *status.ReceiverSnapshot, recv config.Resolv
 	}
 
 	snap.StaleAfter = recv.StaleAfter.String()
+	snap.StaleAfterDuration = recv.StaleAfter
 
 	lastSeen, ok, err := lastReceived.get(recv, snap.LastSeen)
 	if err != nil {

@@ -21,6 +21,7 @@ go-backup-tool runs a shell command, encrypts its output with GPG, and sends the
 - **Central dashboard**: an instance can push its job and receiver status to another one (`Status push` in the dashboard, or `status-push:` in a settings file), which shows it read-only next to its own jobs and receivers, with a chip per instance to show or hide it. Pushes reuse a `type: remote` server's endpoint and TLS settings and are signed with the instance key, like uploads; the central instance accepts them from any of its trusted servers and keeps each one's last push in its state database. Changes arrive within seconds; an instance that stops pushing is marked offline. The central instance never connects back, so senders can sit behind NAT, and the dashboard's Content-Security-Policy still only allows its own origin.
 - **Notifications and hooks**: webhook and email notifications (optionally GPG-encrypted) for job failures, stale receivers, downloads, and scheduled cron reports. Notifications and the report are managed by admins in the web dashboard (stored in the state database, applied without a restart); the SMTP server stays in the config file. `on-error` / `on-recover` shell commands can run per target.
 - **Web dashboard** (optional): a React SPA embedded in the binary that shows live job, target, and receiver status, run history, logs, and file downloads. Login is via OIDC SSO, with permissions mapped from the provider's groups and OIDC back-channel logout support. Every response carries security headers: a Content-Security-Policy that only lets the dashboard load from its own origin and connect to it and the OIDC provider, `X-Content-Type-Options`, frame and referrer protection, `Cache-Control: no-store` on the API, and `Strict-Transport-Security` on HTTPS requests (directly over TLS, or as reported by a trusted reverse proxy with `webui.trust-proxy-headers`). Each client's `/api/...` requests are rate-limited, with a stricter limit on failed authentications (`webui.rate-limit`).
+- **Prometheus metrics** (optional): with `metrics.listen` set in the config file, job, target, and receiver state, last run times, sizes, and durations are served on `GET /metrics` from a listener of its own (see [Prometheus metrics](#prometheus-metrics)).
 - **Error reporting** (optional): with `sentry.dsn` set in the config file, error log records and panics are reported to Sentry, and the dashboard reports its own errors (to `sentry.frontend-dsn`, if set). Reported requests are stripped of query strings, headers and cookies.
 - **Windows service**: on Windows, the binary can install and run itself as a service (`-service=install|start|stop|uninstall`).
 
@@ -87,6 +88,66 @@ backup.example.com {
 For Traefik, [`compose.traefik.yaml`](compose.traefik.yaml) is an override for `compose.yaml`. It routes a hostname to the container through Traefik's Docker provider instead of the loopback port, and drops the `Forwarded` header the same way: `BACKUP_HOST=backup.example.com docker compose -f compose.yaml -f compose.traefik.yaml up -d`. Its header comment lists what it expects from Traefik and from `config.yaml`.
 
 On startup the process logs a warning when it listens beyond loopback without `trust-proxy-headers`, since that usually means plain HTTP is reachable from the network.
+
+### Prometheus metrics
+
+Set `metrics.listen` in the config file to serve Prometheus metrics on `GET /metrics`:
+
+```yaml
+metrics:
+  listen: "127.0.0.1:9090"
+```
+
+The endpoint runs on its own plain-HTTP listener, not the web UI's, and must not share `webui.listen`'s address. While it's set, the process keeps running until it's stopped, even once every one-shot job has finished. It doesn't let the process start without jobs, though; that still needs the web UI.
+
+**`/metrics` has no authentication.** Anyone who can reach it can read your job, server, bucket, and receiver names and their states. Keep it on loopback, or protect it with a firewall or an authenticating reverse proxy. On startup the process logs a warning when the listener is reachable beyond loopback. Inside a container it has to listen on every interface (`listen: ":9090"`) for the port to be published at all, so in Docker that warning always fires; `compose.yaml` publishes the port on loopback only.
+
+Only this instance's own jobs and receivers are exported, not the status other instances push to it. Error text and file names never become labels.
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `go_backup_tool_job_state` | `backup_job`, `kind` | Job state, as a code (below). |
+| `go_backup_tool_job_last_start_timestamp_seconds` | `backup_job` | When the most recent run started. |
+| `go_backup_tool_job_last_end_timestamp_seconds` | `backup_job` | When the most recent finished run ended. |
+| `go_backup_tool_job_last_success_timestamp_seconds` | `backup_job` | When the most recent `ok` run ended. Tracked since this process started, not read from the state database; `incomplete` runs don't count. |
+| `go_backup_tool_job_last_duration_seconds` | `backup_job` | How long the most recent finished run took. |
+| `go_backup_tool_job_last_size_bytes` | `backup_job` | Encrypted size of the most recent run that reached at least one target. |
+| `go_backup_tool_job_next_run_timestamp_seconds` | `backup_job` | When the next run is scheduled. Repeating jobs only. |
+| `go_backup_tool_job_interval_seconds` | `backup_job` | The job's `interval`. Repeating jobs only. |
+| `go_backup_tool_target_state` | `backup_job`, `server`, `bucket`, `kind` | Target state, as a code. |
+| `go_backup_tool_receiver_state` | `receiver`, `kind` | Receiver state, as a code. |
+| `go_backup_tool_receiver_last_received_timestamp_seconds` | `receiver` | When the receiver last handled an upload. |
+| `go_backup_tool_receiver_stale` | `receiver` | 1 when the newest file is older than `stale-after`, else 0. Only with `stale-after` set. |
+| `go_backup_tool_receiver_stale_after_seconds` | `receiver` | The receiver's `stale-after`. Only with `stale-after` set. |
+| `go_backup_tool_build_info` | `version`, `commit`, `goversion` | Always 1. |
+| `go_*`, `process_*` | | Go runtime and process metrics. |
+
+Jobs are labeled `backup_job`, since Prometheus reserves `job` for the scrape job. State codes: `0` idle, `1` running, `2` ok, `3` incomplete (some targets or files failed), `4` failed. Timestamps are Unix seconds. A value that was never set is left out rather than reported as `0`: a job that hasn't run yet has no `last_start` series.
+
+A plain scrape config:
+
+```yaml
+scrape_configs:
+  - job_name: go-backup-tool
+    static_configs:
+      - targets: ["backup.lan:9090"]
+```
+
+Behind Traefik, add the optional override [`compose.traefik.metrics.yaml`](compose.traefik.metrics.yaml) (`docker compose -f compose.yaml -f compose.traefik.yaml -f compose.traefik.metrics.yaml up -d`). It serves `/metrics` on the dashboard's hostname over HTTPS, limited to the IPs in `METRICS_ALLOWED_IPS` and protected by basic auth (`METRICS_BASIC_AUTH`, from `htpasswd -nB prometheus`); both are required only with that file, and its header comment has the details:
+
+```yaml
+scrape_configs:
+  - job_name: go-backup-tool
+    scheme: https
+    metrics_path: /metrics
+    basic_auth:
+      username: prometheus
+      password_file: /etc/prometheus/go-backup-tool.password
+    static_configs:
+      - targets: ["backup.example.com"]
+```
+
+[`docs/prometheus/alerts.yaml`](docs/prometheus/alerts.yaml) has alerting rules (failed or incomplete jobs, failed targets and receivers, stale receivers, backups older than twice their interval), and [`docs/grafana/go-backup-tool.json`](docs/grafana/go-backup-tool.json) is a Grafana (11 or later) dashboard.
 
 ## Building
 

@@ -199,6 +199,25 @@ servers:
 #   environment: production
 #   frontend-dsn: https://<public-key>@o123456.ingest.sentry.io/7654321
 
+# metrics: serves Prometheus metrics on GET /metrics (job, target and
+# receiver state, last run times, sizes and durations, plus Go runtime and
+# process metrics; see the README's "Prometheus metrics"). It runs its own
+# plain-HTTP listener, apart from webui:, and must not use webui.listen's
+# address. Omit this section (the default) to turn metrics off. When set, the
+# process stays alive to keep serving them even after every job has finished
+# its (possibly one-shot) run, until stopped. It doesn't let the process start
+# without jobs, though: that still needs webui.enabled: true.
+#
+# SECURITY: /metrics has no authentication. Anyone who can reach it can read
+# your job, server, bucket and receiver names and states. Keep it on loopback,
+# or behind a firewall or an authenticating reverse proxy
+# (compose.traefik.metrics.yaml adds an IP allowlist and basic auth). Inside
+# a container it must listen on every interface (listen: ":9090") so the port
+# can be published at all; the startup warning about listening beyond
+# loopback then always fires.
+# metrics:
+#   listen: "127.0.0.1:9090"
+
 # server-name identifies this instance in notifications — a
 # {server_name} placeholder, substituted the same way as a stale/download
 # notification's other placeholders or a report notification's, is

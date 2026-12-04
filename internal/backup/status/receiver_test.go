@@ -1,6 +1,8 @@
 package status
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,4 +71,19 @@ func TestReceiverStatusStoreChangedFiresOnRecord(t *testing.T) {
 	ch = s.Changed()
 	s.SeedLastEvent("a", "backup.gpg", time.Now(), true, "")
 	assertClosed(t, ch, "SeedLastEvent")
+}
+
+// TestReceiverSnapshotJSONOmitsRawStaleAfter verifies that the raw
+// stale-after kept for the metrics doesn't reach /api/receivers.
+func TestReceiverSnapshotJSONOmitsRawStaleAfter(t *testing.T) {
+	t.Parallel()
+
+	data, err := json.Marshal(ReceiverSnapshot{ID: "a", StaleAfter: "1h0m0s", StaleAfterDuration: time.Hour})
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+
+	if strings.Contains(string(data), "StaleAfterDuration") {
+		t.Errorf("JSON = %s, want StaleAfterDuration left out", data)
+	}
 }

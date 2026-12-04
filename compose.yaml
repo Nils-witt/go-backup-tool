@@ -26,6 +26,9 @@ services:
     # API); leave commented out otherwise.
     ports:
       - "127.0.0.1:8080:8080"
+      # Only needed if config.yaml sets metrics: listen: ":9090" (Prometheus
+      # /metrics, which has no auth of its own; keep it on loopback).
+      - "127.0.0.1:9090:9090"
     labels:
       autoheal-app: true
       com.centurylinklabs.watchtower.scope: ${COMPOSE_PROJECT_NAME}

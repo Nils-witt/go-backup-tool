@@ -1,0 +1,55 @@
+# Traefik override for compose.yaml: serves the dashboard and receiver API
+# over HTTPS through an existing Traefik instance instead of a published port.
+#
+#   BACKUP_HOST=backup.example.com \
+#     docker compose -f compose.yaml -f compose.traefik.yaml up -d
+#
+# Assumes Traefik already runs with the Docker provider, an HTTPS entrypoint,
+# and a certificate resolver, and that both share an external network
+# (`docker network create traefik`). Override the names below through the
+# environment (or a .env file) if yours differ.
+#
+# config.yaml must enable the web UI and listen on all interfaces inside the
+# container, so Traefik can reach it over the shared network:
+#
+#   webui:
+#     enabled: true
+#     listen: ":8080"
+#     trust-proxy-headers: true
+#
+# Traefik sets X-Forwarded-For/-Proto/-Host itself (replacing what the client
+# sent, unless forwardedHeaders.trustedIPs says otherwise) but passes a
+# client's Forwarded header through, which go-backup-tool would prefer, so the
+# middleware below drops it. Traefik neither buffers nor limits request bodies
+# by default, so large receiver uploads need no extra settings; don't add a
+# buffering middleware to this router.
+#
+# Prometheus metrics are optional: add compose.traefik.metrics.yaml as a
+# third -f file to route https://${BACKUP_HOST}/metrics, behind an IP
+# allowlist and basic auth. Its header comment has the details.
+services:
+  go-backup-tool:
+    # Reachable only through Traefik; drop the loopback port from compose.yaml.
+    ports: !reset []
+    networks:
+      - default
+      - traefik
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:-traefik}
+      traefik.http.routers.go-backup-tool.rule: Host(`${BACKUP_HOST:?set BACKUP_HOST to the public hostname}`)
+      traefik.http.routers.go-backup-tool.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.go-backup-tool.tls: "true"
+      traefik.http.routers.go-backup-tool.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.go-backup-tool.middlewares: go-backup-tool-headers
+      # Named explicitly because compose.traefik.metrics.yaml adds a second
+      # service to this container, and then every router must name its own.
+      traefik.http.routers.go-backup-tool.service: go-backup-tool
+      # An empty value removes the header from the forwarded request.
+      traefik.http.middlewares.go-backup-tool-headers.headers.customrequestheaders.Forwarded: ""
+      traefik.http.services.go-backup-tool.loadbalancer.server.port: "8080"
+
+networks:
+  traefik:
+    name: ${TRAEFIK_NETWORK:-traefik}
+    external: true

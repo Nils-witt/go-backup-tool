@@ -235,6 +235,11 @@ type RunConfig struct {
 	// panics are reported (see resolveSentry). The zero value disables it.
 	Sentry SentrySettings
 
+	// Metrics is the config file's resolved metrics: entry: where the
+	// Prometheus /metrics endpoint listens (see resolveMetrics). The zero
+	// value disables it.
+	Metrics MetricsSettings
+
 	// ExportSettings and ImportSettings (-export-settings/-import-settings)
 	// name a settings file (see the settingsfile package) to write or apply
 	// instead of running jobs; the process exits once that's done. At most
