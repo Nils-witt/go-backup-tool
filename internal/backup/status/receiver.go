@@ -12,10 +12,10 @@ import (
 
 // ReceiverSnapshot is one configured receiver's current status, as reported
 // over /api/receivers, for display in the web UI dashboard (see webui.go).
-// StaleAfter and Stale are filled in by receiver.Snapshots, not
-// NewReceiverStore/record below, since they reflect what's actually on disk
-// (like LastReceivedAt) rather than live state this process tracks as
-// requests come in.
+// StaleAfter, StaleAfterDuration and Stale are filled in by
+// receiver.Snapshots, not NewReceiverStore/record below, since they reflect
+// what's actually on disk (like LastReceivedAt) rather than live state this
+// process tracks as requests come in.
 type ReceiverSnapshot struct {
 	ID           string    `json:"id"`
 	Kind         string    `json:"kind"` // the receiver's type: "backup" or "directory"
@@ -28,6 +28,11 @@ type ReceiverSnapshot struct {
 	Error        string    `json:"error,omitempty"`
 	StaleAfter   string    `json:"stale_after,omitempty"` // set only when this receiver has stale-after: configured
 	Stale        bool      `json:"stale,omitempty"`       // true once the most recent file is older than StaleAfter; always false when StaleAfter is unset
+
+	// StaleAfterDuration is StaleAfter's raw value (0 when unset), for the
+	// Prometheus metrics (see the metrics package). Left out of the JSON,
+	// like JobSnapshot's raw values.
+	StaleAfterDuration time.Duration `json:"-"`
 }
 
 // ReceiverStore tracks the live state of every configured receiver,

@@ -72,6 +72,20 @@ type JobSnapshot struct {
 	// whether each target received it (that's Targets). Empty until the job
 	// first finishes in this process.
 	Files []FileSnapshot `json:"files,omitempty"`
+
+	// The raw values behind the display strings above, for the Prometheus
+	// metrics (see the metrics package). They're left out of the JSON, so
+	// /api/status, /api/live and peer pushes don't change.
+	//
+	// SizeBytes is Size's byte count, sticky like Size. LastDuration is
+	// Duration's. LastSuccess is when the most recent run that ended ok
+	// (not incomplete) finished, tracked from this process's start only:
+	// SeedLastRun leaves it zero. IntervalDuration is the job's interval:,
+	// 0 for a job that doesn't repeat.
+	SizeBytes        int64         `json:"-"`
+	LastDuration     time.Duration `json:"-"`
+	LastSuccess      time.Time     `json:"-"`
+	IntervalDuration time.Duration `json:"-"`
 }
 
 // FileSnapshot is one file of a job's last run (see JobSnapshot.Files):
@@ -155,8 +169,8 @@ func NewStore(jobs []*config.Config) *Store {
 
 // newJobSnapshot is job's idle, never-run entry.
 func newJobSnapshot(job *config.Config) *JobSnapshot {
-	snap := &JobSnapshot{Name: job.Name, Interval: intervalString(job.Interval), State: StateIdle, Targets: idleTargets(job)}
-	snap.setKind(job)
+	snap := &JobSnapshot{Name: job.Name, State: StateIdle, Targets: idleTargets(job)}
+	snap.setConfig(job)
 
 	if !job.StartTime.IsZero() {
 		snap.NextRun = job.StartTime
@@ -165,8 +179,11 @@ func newJobSnapshot(job *config.Config) *JobSnapshot {
 	return snap
 }
 
-// setKind copies job's type and, for an on-change job, its source onto j.
-func (j *JobSnapshot) setKind(job *config.Config) {
+// setConfig copies job's interval, type and, for an on-change job, its
+// source onto j.
+func (j *JobSnapshot) setConfig(job *config.Config) {
+	j.Interval = intervalString(job.Interval)
+	j.IntervalDuration = max(job.Interval, 0)
 	j.Kind = string(cmp.Or(job.Kind, config.JobKindBackup))
 	j.Source, j.Watching = job.Source.Path, job.Source.Watch
 }
@@ -198,8 +215,7 @@ func (s *Store) Upsert(job *config.Config) {
 		return
 	}
 
-	j.Interval = intervalString(job.Interval)
-	j.setKind(job)
+	j.setConfig(job)
 
 	targets := idleTargets(job)
 	for i := range targets {
@@ -299,15 +315,24 @@ func SetOutcome(state *RunState, errText *string, err error) {
 	*errText = ""
 }
 
-// setSizeIfSucceeded sets *dst to size's human-readable form when state
-// indicates at least one target succeeded (ok or incomplete), leaving *dst
+// setSizeIfSucceeded sets j's Size (and SizeBytes) to size when state
+// indicates at least one target succeeded (ok or incomplete), leaving them
 // unchanged otherwise (a job's displayed size is sticky across a later
 // failed run — see Finished's doc comment). Shared by Finished and
 // SeedLastRun.
-func setSizeIfSucceeded(dst *string, state RunState, size int64) {
+func (j *JobSnapshot) setSizeIfSucceeded(state RunState, size int64) {
 	if state == StateOK || state == StateIncomplete {
-		*dst = formatBytes(size)
+		j.Size = formatBytes(size)
+		j.SizeBytes = size
 	}
+}
+
+// setTimes records a run that started at start and ended at end on j.
+func (j *JobSnapshot) setTimes(start, end time.Time) {
+	j.LastStart = start
+	j.LastEnd = end
+	j.LastDuration = end.Sub(start)
+	j.Duration = j.LastDuration.Round(time.Millisecond).String()
 }
 
 // Starting marks name as running, resetting its (and its targets') last
@@ -392,8 +417,7 @@ func (s *Store) Finished(name string, err error, size int64, files []FileSnapsho
 		return ""
 	}
 
-	j.LastEnd = time.Now()
-	j.Duration = j.LastEnd.Sub(j.LastStart).Round(time.Millisecond).String()
+	j.setTimes(j.LastStart, time.Now())
 
 	if files != nil {
 		j.Files = slices.Clone(files)
@@ -406,7 +430,11 @@ func (s *Store) Finished(name string, err error, size int64, files []FileSnapsho
 		j.Error = err.Error()
 	}
 
-	setSizeIfSucceeded(&j.Size, j.State, size)
+	j.setSizeIfSucceeded(j.State, size)
+
+	if j.State == StateOK {
+		j.LastSuccess = j.LastEnd
+	}
 
 	return j.State
 }
@@ -499,12 +527,11 @@ func (s *Store) SeedLastRun(name string, start, end time.Time, state RunState, e
 	}
 
 	j.State = state
-	j.LastStart = start
-	j.LastEnd = end
-	j.Duration = end.Sub(start).Round(time.Millisecond).String()
+	j.setTimes(start, end)
 	j.Error = errText
 
-	setSizeIfSucceeded(&j.Size, state, size)
+	// LastSuccess stays unset: it's tracked from this process's start only.
+	j.setSizeIfSucceeded(state, size)
 }
 
 // SeedTargetRun initializes job name's target whose server matches target
