@@ -35,7 +35,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X nilswitt.dev/go-backup-tool/internal/version.Version=${VERSION} -X nilswitt.dev/go-backup-tool/internal/version.Commit=${COMMIT}" -o /out/go-backup-tool ./cmd/go-backup-tool
 
-FROM alpine:3.23
+# 3.25 or later: its GnuPG 2.5 can encrypt to Kyber (ML-KEM) keys, which
+# GnuPG 2.4 lists as unusable.
+FROM alpine:3.25
 
 # ca-certificates: TLS to S3-compatible/remote endpoints.
 # gnupg: go-backup-tool shells out to the "gpg" binary to encrypt every backup.
