@@ -80,7 +80,7 @@ func ParseFlags(args []string, out io.Writer) (*RunConfig, error) {
 
 	listen := webUI.listen
 
-	database, sentry, err := resolveExternalServices(fileCfg)
+	services, err := resolveExternalServices(fileCfg, listen)
 	if err != nil {
 		return nil, err
 	}
@@ -126,8 +126,9 @@ func ParseFlags(args []string, out io.Writer) (*RunConfig, error) {
 		Timeout:           timeout,
 		Listen:            listen,
 		DockerSocket:      strings.TrimSpace(fileCfg.DockerSocket),
-		Database:          database,
-		Sentry:            sentry,
+		Database:          services.database,
+		Sentry:            services.sentry,
+		Metrics:           services.metrics,
 		ConfigPath:        configPath,
 		LogLevel:          level,
 		LogFile:           strings.TrimSpace(fileCfg.LogFile),
@@ -147,20 +148,34 @@ func ParseFlags(args []string, out io.Writer) (*RunConfig, error) {
 	}, nil
 }
 
-// resolveExternalServices resolves the config file's database: and sentry:
-// entries: the services besides backup targets this instance connects to.
-func resolveExternalServices(fileCfg *fileConfig) (DatabaseConfig, SentrySettings, error) {
+// externalServices is what resolveExternalServices resolves.
+type externalServices struct {
+	database DatabaseConfig
+	sentry   SentrySettings
+	metrics  MetricsSettings
+}
+
+// resolveExternalServices resolves the config file's database:, sentry:
+// and metrics: entries: the services besides backup targets this instance
+// connects to or serves. webUIListen is the resolved webui.listen ("" when
+// the web UI is off), which metrics.listen must not clash with.
+func resolveExternalServices(fileCfg *fileConfig, webUIListen string) (externalServices, error) {
 	database, err := resolveDatabase(fileCfg.Database)
 	if err != nil {
-		return DatabaseConfig{}, SentrySettings{}, err
+		return externalServices{}, err
 	}
 
 	sentry, err := resolveSentry(fileCfg.Sentry)
 	if err != nil {
-		return DatabaseConfig{}, SentrySettings{}, err
+		return externalServices{}, err
 	}
 
-	return database, sentry, nil
+	metrics, err := resolveMetrics(fileCfg.Metrics, webUIListen)
+	if err != nil {
+		return externalServices{}, err
+	}
+
+	return externalServices{database: database, sentry: sentry, metrics: metrics}, nil
 }
 
 // printUsage is ParseFlags's -help output: the flags for running an

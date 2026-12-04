@@ -226,6 +226,10 @@ type fileConfig struct {
 	// Sentry reports errors and panics to Sentry when its dsn: is set (see
 	// fileSentry).
 	Sentry fileSentry `yaml:"sentry"`
+
+	// Metrics serves a Prometheus /metrics endpoint on its own listener
+	// when its listen: is set (see fileMetrics).
+	Metrics fileMetrics `yaml:"metrics"`
 }
 
 // fileWebUI is the top-level webui: entry, grouping every setting that
