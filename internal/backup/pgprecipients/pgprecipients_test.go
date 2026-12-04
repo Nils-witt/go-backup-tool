@@ -171,10 +171,11 @@ func TestKeyIDs(t *testing.T) {
 			message: concat(
 				newPacket(tagPKESK, pkeskV6(4, fpr4)),
 				newPacket(tagPKESK, pkeskV6(6, fpr6)),
+				newPacket(tagPKESK, pkeskV6(5, fpr6)),
 				newPacket(tagPKESK, pkeskV6(0, nil)),
 				seipd,
 			),
-			want: []string{keyA, keyB, HiddenKeyID},
+			want: []string{keyA, keyB, keyB, HiddenKeyID},
 		},
 		{
 			name:    "armored",
@@ -334,13 +335,56 @@ func TestKeyIDsReadsOnWhileRecipientsContinue(t *testing.T) {
 }
 
 // TestKeyIDsMatchesGPG encrypts with the real gpg binary, binary and
-// armored, and checks KeyIDs names the encryption subkey gpg chose.
+// armored, and checks KeyIDs names the encryption subkey gpg chose: for
+// gpg's default key and for a Kyber (ML-KEM) one, whose encryption subkey
+// is a v5 key (GnuPG 2.5+; an older gpg skips that subtest).
 func TestKeyIDsMatchesGPG(t *testing.T) {
 	t.Parallel()
 
 	if _, err := exec.LookPath("gpg"); err != nil {
 		t.Skip("gpg not found in PATH, skipping")
 	}
+
+	for _, algo := range []string{"default", "pqc"} {
+		t.Run(algo, func(t *testing.T) {
+			t.Parallel()
+
+			gpg := newGPG(t)
+			gpg(nil, "--passphrase", "", "--quick-gen-key", "test <test@example.com>", algo, "default", "never")
+
+			want := encryptionSubkeyID(gpg(nil, "--with-colons", "--list-keys", "test@example.com"))
+			if want == "" {
+				t.Fatal("gpg listed no encryption subkey")
+			}
+
+			for _, tt := range []struct {
+				name string
+				args []string
+				want string
+			}{
+				{name: "binary", want: want},
+				{name: "armored", args: []string{"--armor"}, want: want},
+				{name: "hidden recipient", args: []string{"--throw-keyids"}, want: HiddenKeyID},
+			} {
+				args := append([]string{"--trust-model", "always", "--encrypt", "-r", "test@example.com"}, tt.args...)
+
+				got, err := KeyIDs(bytes.NewReader(gpg([]byte("secret"), args...)))
+				if err != nil {
+					t.Fatalf("%s: KeyIDs() error: %v", tt.name, err)
+				}
+
+				if !slices.Equal(got, []string{tt.want}) {
+					t.Errorf("%s: KeyIDs() = %v, want [%s]", tt.name, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// newGPG returns a function running gpg with args and stdin against a
+// fresh homedir of t's, returning its stdout; a gpg failure skips t.
+func newGPG(t *testing.T) func(stdin []byte, args ...string) []byte {
+	t.Helper()
 
 	// gpg-agent's socket path must fit the kernel's sun_path limit (~104
 	// bytes on macOS), which t.TempDir()'s long paths can exceed.
@@ -354,7 +398,7 @@ func TestKeyIDsMatchesGPG(t *testing.T) {
 		_ = os.RemoveAll(home)
 	})
 
-	gpg := func(stdin []byte, args ...string) []byte {
+	return func(stdin []byte, args ...string) []byte {
 		t.Helper()
 
 		cmd := exec.CommandContext(t.Context(), "gpg", append([]string{"--homedir", home, "--batch", "--yes"}, args...)...) //nolint:gosec // fixed flags and this test's own homedir
@@ -366,34 +410,6 @@ func TestKeyIDsMatchesGPG(t *testing.T) {
 		}
 
 		return out
-	}
-
-	gpg(nil, "--passphrase", "", "--quick-gen-key", "test <test@example.com>", "default", "default", "never")
-
-	want := encryptionSubkeyID(gpg(nil, "--with-colons", "--list-keys", "test@example.com"))
-	if want == "" {
-		t.Fatal("gpg listed no encryption subkey")
-	}
-
-	for _, tt := range []struct {
-		name string
-		args []string
-		want string
-	}{
-		{name: "binary", want: want},
-		{name: "armored", args: []string{"--armor"}, want: want},
-		{name: "hidden recipient", args: []string{"--throw-keyids"}, want: HiddenKeyID},
-	} {
-		args := append([]string{"--trust-model", "always", "--encrypt", "-r", "test@example.com"}, tt.args...)
-
-		got, err := KeyIDs(bytes.NewReader(gpg([]byte("secret"), args...)))
-		if err != nil {
-			t.Fatalf("%s: KeyIDs() error: %v", tt.name, err)
-		}
-
-		if !slices.Equal(got, []string{tt.want}) {
-			t.Errorf("%s: KeyIDs() = %v, want [%s]", tt.name, got, tt.want)
-		}
 	}
 }
 
