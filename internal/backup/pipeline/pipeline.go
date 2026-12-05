@@ -275,25 +275,32 @@ func sourceLabel(src *config.Command) string {
 // contract — gpgCmd first, since the source's exit only matters once gpg
 // (its downstream reader) is done with it.
 //
+// gpg starts first, reading the pipe startGPGOnPipe creates, and the source
+// then writes into that pipe's write end. A source that fails to start has
+// already closed that end (see startSource), so gpg sees EOF, exits, and is
+// waited on here: a failed start leaves no process or pipe behind.
+//
 // When the source command sets its own timeout (src.TimeoutSet), it bounds
-// the source alone: gpg, staging and uploads only answer to ctx.
+// the source alone: gpg, staging and uploads only answer to ctx. Its clock
+// starts once gpg is running, so gpg's own startup never counts against it.
 func startEncryptingPipeline(ctx context.Context, cfg *config.Config, src *config.Command, log *slog.Logger) (source sourceProcess, gpgCmd *exec.Cmd, gpgOut io.ReadCloser, err error) {
+	gpgCmd, gpgOut, pw, err := startGPGOnPipe(ctx, cfg, log)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
 	srcCtx, cancel := ctx, context.CancelFunc(func() {})
 	if src.TimeoutSet {
 		srcCtx, cancel = context.WithTimeout(ctx, src.Timeout)
 	}
 
-	switch {
-	case src.Kind == config.CommandKindTar:
-		source, gpgCmd, gpgOut, err = startTarPipeline(ctx, srcCtx, cfg, src, log)
-	case src.Container != "":
-		source, gpgCmd, gpgOut, err = startContainerPipeline(ctx, srcCtx, cfg, src, log)
-	default:
-		source, gpgCmd, gpgOut, err = startLocalPipeline(ctx, srcCtx, cfg, src, log)
-	}
-
+	source, err = startSource(srcCtx, cfg, src, pw, log)
 	if err != nil {
 		cancel()
+
+		_ = gpgOut.Close()
+		_ = gpgCmd.Wait()
+
 		return nil, nil, nil, err
 	}
 
@@ -322,50 +329,41 @@ func (t *timedSource) Wait() error {
 	return err
 }
 
-// startLocalPipeline is startEncryptingPipeline for a source that runs on
-// this machine, through the platform shell (see newSourceCommand), under
-// srcCtx.
-func startLocalPipeline(ctx, srcCtx context.Context, cfg *config.Config, src *config.Command, log *slog.Logger) (source sourceProcess, gpgCmd *exec.Cmd, gpgOut io.ReadCloser, err error) {
-	sourceCmd := newSourceCommand(srcCtx, src.Cmd)
-	sourceCmd.Stderr = &logWriter{log: log, msg: "command stderr"}
-
-	sourceOut, err := sourceCmd.StdoutPipe()
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("wiring command output: %w", err)
+// startSource starts src under srcCtx, writing its output into pw, the
+// write end of the pipe gpg reads (see startGPGOnPipe). It takes pw over:
+// pw is closed once the source is done writing into it, or before
+// startSource returns an error, so gpg sees EOF either way.
+func startSource(srcCtx context.Context, cfg *config.Config, src *config.Command, pw *os.File, log *slog.Logger) (sourceProcess, error) {
+	switch {
+	case src.Kind == config.CommandKindTar:
+		return startTarSource(srcCtx, src, pw, log), nil
+	case src.Container != "":
+		return startContainerSource(srcCtx, cfg, src, pw, log)
+	default:
+		return startLocalSource(srcCtx, src, pw, log)
 	}
+}
 
-	gpgCmd, err = buildGPGCommand(ctx, cfg)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	gpgCmd.Stdin = sourceOut
-	gpgCmd.Stderr = &logWriter{log: log, msg: "gpg stderr"}
-
-	gpgOut, err = gpgCmd.StdoutPipe()
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("wiring gpg output: %w", err)
-	}
+// startLocalSource is startSource for a source that runs on this machine,
+// through the platform shell (see newSourceCommand). The process writes
+// straight into pw, so this process closes its own copy as soon as the
+// source has started: gpg only sees EOF once every copy is closed.
+func startLocalSource(srcCtx context.Context, src *config.Command, pw *os.File, log *slog.Logger) (sourceProcess, error) {
+	cmd := newSourceCommand(srcCtx, src.Cmd)
+	cmd.Stdout = pw
+	cmd.Stderr = &logWriter{log: log, msg: "command stderr"}
 
 	log.Debug("starting source command", "command_id", src.ID, "cmd", src.Cmd)
 
-	if err := sourceCmd.Start(); err != nil {
-		return nil, nil, nil, fmt.Errorf("starting %s: %w", sourceLabel(src), err)
+	err := cmd.Start()
+
+	_ = pw.Close()
+
+	if err != nil {
+		return nil, fmt.Errorf("starting %s: %w", sourceLabel(src), err)
 	}
 
-	log.Debug("starting gpg", "args", gpgCmd.Args)
-
-	if err := gpgCmd.Start(); err != nil {
-		return nil, nil, nil, fmt.Errorf("starting gpg: %w", err)
-	}
-
-	// gpg now holds its own copy of the pipe's read end. Closing ours (as
-	// startContainerPipeline does) means gpg exiting early fails the
-	// source's next write with EPIPE instead of leaving it blocked on a
-	// pipe this process would otherwise keep open until sourceCmd.Wait.
-	_ = sourceOut.Close()
-
-	return sourceCmd, gpgCmd, gpgOut, nil
+	return cmd, nil
 }
 
 // asyncSource is a source producing its output from a goroutine of this
@@ -429,25 +427,20 @@ func startGPGOnPipe(ctx context.Context, cfg *config.Config, log *slog.Logger) (
 	return gpgCmd, gpgOut, pw, nil
 }
 
-// startContainerPipeline is startEncryptingPipeline for a source with a
-// container: src.Cmd runs inside it through the Docker daemon (via
-// "sh -c", as it would locally) under srcCtx, and its demultiplexed stdout
-// is written into the pipe gpg reads (see startGPGOnPipe).
-func startContainerPipeline(ctx, srcCtx context.Context, cfg *config.Config, src *config.Command, log *slog.Logger) (source sourceProcess, gpgCmd *exec.Cmd, gpgOut io.ReadCloser, err error) {
+// startContainerSource is startSource for a source with a container:
+// src.Cmd runs inside it through the Docker daemon (via "sh -c", as it
+// would locally), and its demultiplexed stdout is written into pw.
+func startContainerSource(srcCtx context.Context, cfg *config.Config, src *config.Command, pw *os.File, log *slog.Logger) (sourceProcess, error) {
 	client, err := dockerexec.New(cfg.DockerHost)
 	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	gpgCmd, gpgOut, pw, err := startGPGOnPipe(ctx, cfg, log)
-	if err != nil {
-		return nil, nil, nil, err
+		_ = pw.Close()
+		return nil, err
 	}
 
 	log.Debug("starting source command in container", "command_id", src.ID, "cmd", src.Cmd,
 		"container", src.Container, "docker_host", cfg.DockerHost)
 
-	source = startAsyncSource(pw, func(w io.Writer) error {
+	return startAsyncSource(pw, func(w io.Writer) error {
 		return client.Run(srcCtx, dockerexec.Exec{
 			Container: src.Container,
 			User:      src.ContainerUser,
@@ -455,21 +448,13 @@ func startContainerPipeline(ctx, srcCtx context.Context, cfg *config.Config, src
 			Stdout:    w,
 			Stderr:    &logWriter{log: log, msg: "command stderr"},
 		})
-	})
-
-	return source, gpgCmd, gpgOut, nil
+	}), nil
 }
 
-// startTarPipeline is startEncryptingPipeline for a type: tar source: a tar
-// archive of src.Tar.Root is written in-process (see tarball.Write) under
-// srcCtx into the pipe gpg reads (see startGPGOnPipe). Entries tar can't
-// hold are logged as they're skipped.
-func startTarPipeline(ctx, srcCtx context.Context, cfg *config.Config, src *config.Command, log *slog.Logger) (source sourceProcess, gpgCmd *exec.Cmd, gpgOut io.ReadCloser, err error) {
-	gpgCmd, gpgOut, pw, err := startGPGOnPipe(ctx, cfg, log)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
+// startTarSource is startSource for a type: tar source: a tar archive of
+// src.Tar.Root is written in-process (see tarball.Write) into pw. Entries
+// tar can't hold are logged as they're skipped.
+func startTarSource(srcCtx context.Context, src *config.Command, pw *os.File, log *slog.Logger) sourceProcess {
 	opts := src.Tar
 	opts.OnSkip = func(name, reason string) {
 		log.Warn("tar command skipped an entry", "command_id", src.ID, "entry", name, "reason", reason)
@@ -478,11 +463,9 @@ func startTarPipeline(ctx, srcCtx context.Context, cfg *config.Config, src *conf
 	log.Debug("starting tar command", "command_id", src.ID, "path", opts.Root,
 		"exclude", opts.Exclude, "gzip", opts.Gzip)
 
-	source = startAsyncSource(pw, func(w io.Writer) error {
+	return startAsyncSource(pw, func(w io.Writer) error {
 		return tarball.Write(srcCtx, w, opts)
 	})
-
-	return source, gpgCmd, gpgOut, nil
 }
 
 // runInContainer runs e through the Docker daemon at dockerHost.
