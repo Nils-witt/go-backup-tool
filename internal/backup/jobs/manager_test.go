@@ -479,6 +479,106 @@ func TestScheduling(t *testing.T) {
 	}
 }
 
+func TestDisabledJob(t *testing.T) {
+	t.Parallel()
+
+	m := newTestManager(t, openTestStateDB(t), Settings{Editing: true})
+	ctx := t.Context()
+
+	if err := loadStored(t, m, []config.FileServer{localServer("nas")}, runCommands(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	m.Start(ctx)
+
+	j := job("db", "nas")
+	j.StartTime = "" // would run right away, then hourly
+	j.Disabled = true
+
+	if err := m.CreateJob(ctx, "erin", j); err != nil {
+		t.Fatalf("CreateJob() error: %v", err)
+	}
+
+	// Disabled, it's still active (so it can be run by hand) and listed,
+	// but never runs on its own.
+	if got, ok := m.Get("db"); !ok || !got.Disabled {
+		t.Fatalf("Get(db) = %+v, %v; want the disabled job", got, ok)
+	}
+
+	if list, err := m.ListJobs(ctx); err != nil || len(list) != 1 || !list[0].Disabled {
+		t.Errorf("ListJobs() = %+v, %v; want one disabled job", list, err)
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	checkDisabledStatus(t, m, time.Time{})
+
+	// Enabled, it's scheduled: it has never run, so it runs right away.
+	j.Disabled = false
+	if err := m.UpdateJob(ctx, "erin", j); err != nil {
+		t.Fatalf("UpdateJob(enable) error: %v", err)
+	}
+
+	first := waitForRun(t, m.status, "db", time.Time{})
+
+	// Disabled again, its schedule ends.
+	j.Disabled = true
+	if err := m.UpdateJob(ctx, "erin", j); err != nil {
+		t.Fatalf("UpdateJob(disable) error: %v", err)
+	}
+
+	waitForWait(t, m)
+	checkDisabledStatus(t, m, first)
+}
+
+// checkDisabledStatus checks m's status holds only a disabled job, with no
+// next run, that last started at lastStart (zero: never).
+func checkDisabledStatus(t *testing.T, m testManager, lastStart time.Time) {
+	t.Helper()
+
+	snap := m.status.Snapshot()
+	if len(snap) != 1 || !snap[0].Disabled || !snap[0].NextRun.IsZero() || !snap[0].LastStart.Equal(lastStart) {
+		t.Fatalf("status = %+v, want one disabled job with no next run, last started %v", snap, lastStart)
+	}
+}
+
+func TestStartSkipsDisabledJobs(t *testing.T) {
+	t.Parallel()
+
+	m := newTestManager(t, nil, Settings{})
+	ctx := t.Context()
+
+	j := job("db", "nas")
+	j.StartTime = "" // would run right away
+	j.Disabled = true
+
+	if err := m.Load(ctx, []config.FileServer{localServer("nas")}, runCommands(), []config.FileJob{j}); err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+
+	m.Start(ctx)
+	waitForWait(t, m)
+
+	checkDisabledStatus(t, m, time.Time{})
+}
+
+// waitForWait fails t unless m.Wait returns soon: every schedule has ended.
+func waitForWait(t *testing.T, m testManager) {
+	t.Helper()
+
+	done := make(chan struct{})
+
+	go func() {
+		m.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Wait() didn't return: a schedule is still running")
+	}
+}
+
 // waitForRun waits for job name's run started after since to finish,
 // returning its start.
 func waitForRun(t *testing.T, s *status.Store, name string, since time.Time) time.Time {

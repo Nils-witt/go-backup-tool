@@ -14,6 +14,7 @@ import CardContent from "@mui/material/CardContent";
 import Grid from "@mui/material/Grid";
 import LinearProgress from "@mui/material/LinearProgress";
 import Stack from "@mui/material/Stack";
+import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 
@@ -125,7 +126,16 @@ export function JobsGrid({ jobs, canRetry, refreshNow, runsByJob }: JobsGridProp
                         </Typography>
                       ) : null}
                     </Box>
-                    <StatusChip state={j.state} error={j.error} />
+                    <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+                      {j.disabled ? (
+                        <Tooltip title="Doesn't run on its own; it can still be run by hand.">
+                          <span>
+                            <StatusChip state="idle" label="disabled" />
+                          </span>
+                        </Tooltip>
+                      ) : null}
+                      <StatusChip state={j.state} error={j.error} />
+                    </Stack>
                   </Stack>
 
                   <Box

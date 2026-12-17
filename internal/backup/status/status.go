@@ -57,6 +57,10 @@ type JobSnapshot struct {
 	Source   string `json:"source,omitempty"`
 	Watching bool   `json:"watching,omitempty"`
 
+	// Disabled is a job that isn't scheduled (see config.FileJob.Disabled):
+	// it runs only when started by hand, so NextRun stays zero.
+	Disabled bool `json:"disabled,omitempty"`
+
 	Interval  string           `json:"interval,omitempty"`
 	State     RunState         `json:"state"`
 	LastStart time.Time        `json:"last_start"`
@@ -172,20 +176,25 @@ func newJobSnapshot(job *config.Config) *JobSnapshot {
 	snap := &JobSnapshot{Name: job.Name, State: StateIdle, Targets: idleTargets(job)}
 	snap.setConfig(job)
 
-	if !job.StartTime.IsZero() {
+	if !job.StartTime.IsZero() && !job.Disabled {
 		snap.NextRun = job.StartTime
 	}
 
 	return snap
 }
 
-// setConfig copies job's interval, type and, for an on-change job, its
-// source onto j.
+// setConfig copies job's interval, type, whether it's disabled and, for an
+// on-change job, its source onto j. A disabled job has no next run.
 func (j *JobSnapshot) setConfig(job *config.Config) {
 	j.Interval = intervalString(job.Interval)
 	j.IntervalDuration = max(job.Interval, 0)
 	j.Kind = string(cmp.Or(job.Kind, config.JobKindBackup))
 	j.Source, j.Watching = job.Source.Path, job.Source.Watch
+	j.Disabled = job.Disabled
+
+	if j.Disabled {
+		j.NextRun = time.Time{}
+	}
 }
 
 func idleTargets(job *config.Config) []TargetSnapshot {
@@ -374,14 +383,15 @@ func (s *Store) TargetDone(name string, index int, err error) {
 
 // SetNextRun records job name's next scheduled run time, for display in the
 // web UI. Called by runner.schedule whenever it computes (or recomputes) the
-// time it's about to wait for.
+// time it's about to wait for. It's ignored for a disabled job, whose
+// schedule may still be winding down.
 func (s *Store) SetNextRun(name string, next time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.notifyLocked()
 
 	j, ok := s.jobs[name]
-	if !ok {
+	if !ok || j.Disabled {
 		return
 	}
 

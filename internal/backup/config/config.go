@@ -61,6 +61,7 @@ type Config struct {
 	Targets    []Target       // resolved destinations; empty until resolveJobTargets runs
 	Recipients stringSlice
 	Armor      bool
+	Disabled   bool // not scheduled; runs only when started by hand (see FileJob.Disabled)
 	GPGBin     string
 	GPGHomedir string
 	Interval   time.Duration // repeat every interval; 0 runs the job once

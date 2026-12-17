@@ -6,6 +6,9 @@
 #
 # Backup jobs are labeled backup_job, since Prometheus reserves job for the
 # scrape job. State codes: 0 idle, 1 running, 2 ok, 3 incomplete, 4 failed.
+# A disabled job (go_backup_tool_job_enabled 0) runs only when started by
+# hand, so its failed or incomplete last run doesn't alert; instances too old
+# to export job_enabled alert for every job.
 #
 # alerts_test.yaml tests these rules: promtool test rules alerts_test.yaml
 groups:
@@ -24,7 +27,9 @@ groups:
             uploads.
 
       - alert: BackupJobFailed
-        expr: go_backup_tool_job_state == 4
+        expr: |
+          go_backup_tool_job_state == 4
+            unless on (instance, job, backup_job) go_backup_tool_job_enabled == 0
         for: 5m
         labels:
           severity: critical
@@ -36,7 +41,9 @@ groups:
             error.
 
       - alert: BackupJobIncomplete
-        expr: go_backup_tool_job_state == 3
+        expr: |
+          go_backup_tool_job_state == 3
+            unless on (instance, job, backup_job) go_backup_tool_job_enabled == 0
         labels:
           severity: warning
         annotations:

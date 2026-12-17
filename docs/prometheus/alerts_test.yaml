@@ -5,6 +5,9 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  # db and files are enabled (files on an instance too old to export
+  # job_enabled); paused-db and paused-files are disabled, so they don't
+  # alert however their last run went.
   - name: down, failed and incomplete jobs, failed targets and receivers, stale receivers
     interval: 1m
     input_series:
@@ -12,8 +15,18 @@ tests:
         values: "0x10"
       - series: 'go_backup_tool_job_state{job="go-backup-tool", instance="a:9090", backup_job="db", kind="backup"}'
         values: "4x10"
+      - series: 'go_backup_tool_job_enabled{job="go-backup-tool", instance="a:9090", backup_job="db"}'
+        values: "1x10"
       - series: 'go_backup_tool_job_state{job="go-backup-tool", instance="a:9090", backup_job="files", kind="backup"}'
         values: "3x10"
+      - series: 'go_backup_tool_job_state{job="go-backup-tool", instance="a:9090", backup_job="paused-db", kind="backup"}'
+        values: "4x10"
+      - series: 'go_backup_tool_job_enabled{job="go-backup-tool", instance="a:9090", backup_job="paused-db"}'
+        values: "0x10"
+      - series: 'go_backup_tool_job_state{job="go-backup-tool", instance="a:9090", backup_job="paused-files", kind="backup"}'
+        values: "3x10"
+      - series: 'go_backup_tool_job_enabled{job="go-backup-tool", instance="a:9090", backup_job="paused-files"}'
+        values: "0x10"
       - series: 'go_backup_tool_job_state{job="go-backup-tool", instance="a:9090", backup_job="ok", kind="backup"}'
         values: "2x10"
       - series: 'go_backup_tool_target_state{job="go-backup-tool", instance="a:9090", backup_job="db", server="nas", bucket="b", kind="local"}'

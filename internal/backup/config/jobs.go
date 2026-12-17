@@ -416,6 +416,7 @@ func flattenFileJob(defaults, fj FileJob) FileJob {
 	}
 
 	out.Armor = fj.Armor || defaults.Armor
+	out.Disabled = fj.Disabled || defaults.Disabled
 
 	return out
 }
@@ -498,6 +499,7 @@ func applyFileJob(cfg *Config, fj *FileJob) error {
 	applyString(&cfg.StagingDir, fj.StagingDir)
 
 	applyBool(&cfg.Armor, fj.Armor)
+	applyBool(&cfg.Disabled, fj.Disabled)
 
 	if len(fj.Targets) > 0 {
 		cfg.targetRefs = make([]jobTargetRef, len(fj.Targets))

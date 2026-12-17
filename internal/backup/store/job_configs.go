@@ -167,10 +167,14 @@ type jobModel struct {
 	StartTime            string      `gorm:"column:start_time;not null;default:''"`
 	StagingDir           string      `gorm:"column:staging_dir;not null;default:''"`
 	FailureNotifications []string    `gorm:"column:failure_notifications;serializer:json"`
-	CreatedAt            time.Time   `gorm:"column:created_at;not null"`
-	CreatedBy            string      `gorm:"column:created_by;not null"`
-	UpdatedAt            time.Time   `gorm:"column:updated_at;not null"`
-	UpdatedBy            string      `gorm:"column:updated_by;not null"`
+	// Disabled keeps the job from being scheduled (see
+	// config.FileJob.Disabled). A row stored before it existed reads as
+	// enabled.
+	Disabled  bool      `gorm:"column:disabled;not null;default:false"`
+	CreatedAt time.Time `gorm:"column:created_at;not null"`
+	CreatedBy string    `gorm:"column:created_by;not null"`
+	UpdatedAt time.Time `gorm:"column:updated_at;not null"`
+	UpdatedBy string    `gorm:"column:updated_by;not null"`
 }
 
 func (jobModel) TableName() string { return "jobs" }
@@ -193,6 +197,7 @@ type JobConfig struct {
 	StartTime            string
 	StagingDir           string
 	FailureNotifications []string
+	Disabled             bool
 	CreatedAt            time.Time
 	CreatedBy            string
 	UpdatedAt            time.Time
@@ -353,7 +358,7 @@ func (s *gormStore) UpdateJobConfig(ctx context.Context, c JobConfig) error {
 
 	return updateRow(ctx, s.db, &m, "name", c.Name, []string{
 		"type", "source", "command", "files", "cmd", "key", "targets", "recipients", "armor", "gpg_bin", "gpg_homedir",
-		"interval", "start_time", "staging_dir", "failure_notifications",
+		"interval", "start_time", "staging_dir", "failure_notifications", "disabled",
 	}, "job", ErrJobNotFound)
 }
 

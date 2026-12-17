@@ -25,6 +25,9 @@ export interface JobSnapshot {
   kind?: JobKind;
   source?: string;
   watching?: boolean;
+  // disabled is a job that isn't scheduled: it runs only when started by
+  // hand, and next_run is unset.
+  disabled?: boolean;
   interval?: string;
   state: RunState;
   last_start: string;
@@ -483,6 +486,9 @@ export interface JobDefinitionJSON {
   start_time: string;
   staging_dir: string;
   failure_notifications: string[];
+  // disabled keeps the job from running on its own (no schedule, no
+  // watching); it can still be run by hand. Absent from older instances.
+  disabled?: boolean;
 }
 
 interface AuditJSON {
