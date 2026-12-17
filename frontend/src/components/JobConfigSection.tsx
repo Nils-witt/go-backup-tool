@@ -90,6 +90,7 @@ const EMPTY_FORM: JobForm = {
   start_time: "",
   staging_dir: "",
   failure_notifications: [],
+  disabled: false,
 };
 
 function formFrom(j: JobConfigJSON): JobForm {
@@ -117,6 +118,7 @@ function formFrom(j: JobConfigJSON): JobForm {
     start_time: j.start_time,
     staging_dir: j.staging_dir,
     failure_notifications: j.failure_notifications,
+    disabled: j.disabled ?? false,
   };
 }
 
@@ -732,6 +734,19 @@ function JobDialog({
               sx={{ flex: 1 }}
             />
           </Stack>
+          <FormControlLabel
+            control={
+              <Switch
+                checked={!form.disabled}
+                onChange={(e) => set({ disabled: !e.target.checked })}
+              />
+            }
+            label={
+              form.disabled
+                ? "Disabled: doesn't run on its own, only when run by hand"
+                : "Enabled: runs on its schedule"
+            }
+          />
 
           <Stack spacing={1}>
             <Typography variant="subtitle2">Targets</Typography>
@@ -965,6 +980,7 @@ export function JobConfigSection() {
                 <TableRow key={j.name}>
                   <TableCell sx={{ overflowWrap: "anywhere" }}>
                     {j.name}
+                    {j.disabled ? <StatusChip state="idle" label="disabled" /> : null}
                     {j.error ? (
                       <Tooltip title={j.error}>
                         <span>

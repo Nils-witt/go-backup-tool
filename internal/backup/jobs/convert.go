@@ -134,7 +134,7 @@ func toStoreJob(fj config.FileJob) store.JobConfig {
 	return store.JobConfig{
 		Name: fj.Name, Type: fj.Type, Source: toStoreSource(fj.Source), Files: toStoreFiles(fj.Files), Key: fj.Key, Targets: targets, Recipients: slices.Clone(fj.Recipients), Armor: fj.Armor,
 		GPGBin: fj.GPGBin, GPGHomedir: fj.GPGHomedir, Interval: fj.Interval, StartTime: fj.StartTime, StagingDir: fj.StagingDir,
-		FailureNotifications: slices.Clone(fj.FailureNotifications),
+		FailureNotifications: slices.Clone(fj.FailureNotifications), Disabled: fj.Disabled,
 	}
 }
 
@@ -176,8 +176,8 @@ func FileJobFrom(jc store.JobConfig) config.FileJob {
 		Name: jc.Name, Type: jc.Type, Key: jc.Key, Recipients: slices.Clone(jc.Recipients), Armor: jc.Armor,
 		Files:  make([]config.FileJobFile, len(jc.Files)),
 		GPGBin: jc.GPGBin, GPGHomedir: jc.GPGHomedir, Interval: jc.Interval, StartTime: jc.StartTime, StagingDir: jc.StagingDir,
-		FailureNotifications: slices.Clone(jc.FailureNotifications),
-		Targets:              make([]config.FileJobTarget, len(jc.Targets)),
+		FailureNotifications: slices.Clone(jc.FailureNotifications), Disabled: jc.Disabled,
+		Targets: make([]config.FileJobTarget, len(jc.Targets)),
 	}
 
 	if src := jc.Source; src != nil {

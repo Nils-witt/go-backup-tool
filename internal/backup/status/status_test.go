@@ -351,6 +351,42 @@ func TestNewStatusStoreInitializesNextRunFromStartTime(t *testing.T) {
 	}
 }
 
+func TestStatusStoreDisabledJobHasNoNextRun(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 1, 1, 3, 0, 0, 0, time.UTC)
+	cfg := &config.Config{Name: "test", Interval: time.Hour, StartTime: start, Disabled: true}
+
+	store := NewStore([]*config.Config{cfg})
+
+	snap := store.Snapshot()[0]
+	if !snap.Disabled || !snap.NextRun.IsZero() {
+		t.Fatalf("disabled job snapshot = Disabled %v, NextRun %v; want true, zero", snap.Disabled, snap.NextRun)
+	}
+
+	// A schedule still winding down can't give it a next run.
+	store.SetNextRun("test", start)
+
+	if got := store.Snapshot()[0].NextRun; !got.IsZero() {
+		t.Errorf("NextRun after SetNextRun = %v, want zero for a disabled job", got)
+	}
+
+	enabled := *cfg
+	enabled.Disabled = false
+	store.Upsert(&enabled)
+	store.SetNextRun("test", start)
+
+	if snap := store.Snapshot()[0]; snap.Disabled || !snap.NextRun.Equal(start) {
+		t.Errorf("after enabling, snapshot = Disabled %v, NextRun %v; want false, %v", snap.Disabled, snap.NextRun, start)
+	}
+
+	store.Upsert(cfg)
+
+	if snap := store.Snapshot()[0]; !snap.Disabled || !snap.NextRun.IsZero() {
+		t.Errorf("after disabling again, snapshot = Disabled %v, NextRun %v; want true, zero", snap.Disabled, snap.NextRun)
+	}
+}
+
 func TestNewStatusStoreNextRunZeroWithoutStartTime(t *testing.T) {
 	t.Parallel()
 

@@ -36,6 +36,12 @@ func testJobs() []status.JobSnapshot {
 			Name: "watch", Kind: "on-change", State: status.StateRunning,
 			LastStart: base, IntervalDuration: time.Hour,
 		},
+		{
+			// Repeating but disabled: no interval or next run, so it's
+			// never overdue.
+			Name: "paused", Kind: "backup", State: status.StateOK, Disabled: true,
+			IntervalDuration: time.Hour,
+		},
 		{Name: "weird", Kind: "backup", State: "bogus"},
 	}
 }
@@ -64,6 +70,14 @@ func TestCollector(t *testing.T) {
 go_backup_tool_job_state{backup_job="nightly",kind="backup"} 3
 go_backup_tool_job_state{backup_job="once",kind="backup"} 0
 go_backup_tool_job_state{backup_job="watch",kind="on-change"} 1
+go_backup_tool_job_state{backup_job="paused",kind="backup"} 2
+# HELP go_backup_tool_job_enabled 1 when the job runs on its own schedule, 0 when it's disabled and runs only when started by hand.
+# TYPE go_backup_tool_job_enabled gauge
+go_backup_tool_job_enabled{backup_job="nightly"} 1
+go_backup_tool_job_enabled{backup_job="once"} 1
+go_backup_tool_job_enabled{backup_job="watch"} 1
+go_backup_tool_job_enabled{backup_job="paused"} 0
+go_backup_tool_job_enabled{backup_job="weird"} 1
 # HELP go_backup_tool_job_last_start_timestamp_seconds When the job's most recent run started, as a Unix timestamp.
 # TYPE go_backup_tool_job_last_start_timestamp_seconds gauge
 go_backup_tool_job_last_start_timestamp_seconds{backup_job="nightly"} 1767225600
@@ -80,10 +94,10 @@ go_backup_tool_job_last_duration_seconds{backup_job="nightly"} 90
 # HELP go_backup_tool_job_last_size_bytes Encrypted size of the job's most recent run that reached at least one target.
 # TYPE go_backup_tool_job_last_size_bytes gauge
 go_backup_tool_job_last_size_bytes{backup_job="nightly"} 2048
-# HELP go_backup_tool_job_next_run_timestamp_seconds When the job's next run is scheduled, as a Unix timestamp. Only for repeating jobs.
+# HELP go_backup_tool_job_next_run_timestamp_seconds When the job's next run is scheduled, as a Unix timestamp. Only for repeating jobs that aren't disabled.
 # TYPE go_backup_tool_job_next_run_timestamp_seconds gauge
 go_backup_tool_job_next_run_timestamp_seconds{backup_job="nightly"} 1767312000
-# HELP go_backup_tool_job_interval_seconds The job's interval. Only for repeating jobs.
+# HELP go_backup_tool_job_interval_seconds The job's interval. Only for repeating jobs that aren't disabled.
 # TYPE go_backup_tool_job_interval_seconds gauge
 go_backup_tool_job_interval_seconds{backup_job="nightly"} 86400
 go_backup_tool_job_interval_seconds{backup_job="watch"} 3600

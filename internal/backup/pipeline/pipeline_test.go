@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"nilswitt.dev/go-backup-tool/internal/backup/config"
+	"nilswitt.dev/go-backup-tool/internal/backup/gpgkeys"
 	"nilswitt.dev/go-backup-tool/internal/backup/objectstore"
 	"nilswitt.dev/go-backup-tool/internal/backup/tarball"
 )
@@ -474,6 +476,151 @@ func TestRunPipelineStagingFailureDoesNotHang(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("runPipeline() still blocked 10s after staging failed")
 	}
+}
+
+// TestStartEncryptingPipelineFailureClosesFDs covers each way starting a
+// source's pipeline can fail after it has begun creating pipes or
+// processes: nothing of either may outlive the failed start. It counts
+// every file descriptor this process has open (see assertNoFDLeak), so it
+// isn't parallel.
+//
+//nolint:paralleltest // counts the whole process's open file descriptors
+func TestStartEncryptingPipelineFailureClosesFDs(t *testing.T) {
+	skipOnWindows(t) // fakeGPG is a sh script, and there's no /dev/fd
+
+	tests := []struct {
+		name    string
+		cfg     func(t *testing.T) *config.Config
+		src     config.Command
+		wantErr string
+	}{
+		{
+			name: "recipient names no key",
+			cfg: func(t *testing.T) *config.Config {
+				t.Helper()
+				return &config.Config{Recipients: []string{"nobody@example.com"}, GPGBin: fakeGPG(t)}
+			},
+			src:     config.Command{ID: "src", Cmd: "echo hi"},
+			wantErr: gpgkeys.ErrRecipient.Error(),
+		},
+		{
+			name: "gpg fails to start",
+			cfg: func(t *testing.T) *config.Config {
+				t.Helper()
+				return &config.Config{Recipients: []string{"unused@example.com"}, GPGBin: vanishingGPG(t)}
+			},
+			src:     config.Command{ID: "src", Cmd: "echo hi"},
+			wantErr: "starting gpg",
+		},
+		{
+			// A source timeout of 0 has already run out when the source
+			// is started, so exec refuses to start it, after gpg has.
+			name: "local source fails to start",
+			cfg: func(t *testing.T) *config.Config {
+				t.Helper()
+				return &config.Config{Recipients: []string{"unused@example.com"}, GPGBin: fakeGPG(t)}
+			},
+			src:     config.Command{ID: "src", Cmd: "echo hi", TimeoutSet: true},
+			wantErr: `starting command "src": context deadline exceeded`,
+		},
+		{
+			name: "container source fails to start",
+			cfg: func(t *testing.T) *config.Config {
+				t.Helper()
+				return &config.Config{Recipients: []string{"unused@example.com"}, GPGBin: fakeGPG(t), DockerHost: "bogus"}
+			},
+			src:     config.Command{ID: "src", Cmd: "echo hi", Container: "db"},
+			wantErr: `docker host "bogus"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { //nolint:paralleltest // see the parent test
+			assertNoFDLeak(t, func() {
+				// Bounds a failed start left waiting on a gpg that never
+				// sees EOF: gpg is killed once ctx ends.
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+
+				src := tt.src
+
+				_, _, _, err := startEncryptingPipeline(ctx, tt.cfg(t), &src, discardLogger)
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("startEncryptingPipeline() error = %v, want one containing %q", err, tt.wantErr)
+				}
+
+				if ctx.Err() != nil {
+					t.Fatal("startEncryptingPipeline() only returned once ctx ended: gpg never saw EOF")
+				}
+			})
+		})
+	}
+}
+
+// vanishingGPG writes a stand-in gpg (see fakeGPG) that deletes itself once
+// it has listed its keys: resolving recipients works, but starting it to
+// encrypt then fails.
+func vanishingGPG(t *testing.T) string {
+	t.Helper()
+
+	script := strings.Replace(fakeGPGScript, "exit 0", `rm -f "$0"; exit 0`, 1)
+	if script == fakeGPGScript {
+		t.Fatal(`fakeGPGScript no longer has an "exit 0" to hook into`)
+	}
+
+	path := filepath.Join(t.TempDir(), "gpg")
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil { //nolint:gosec // test script must be executable
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// leakCheckRuns is how often assertNoFDLeak repeats its call, so a leak of
+// even one descriptor per call stands out from unrelated noise.
+const leakCheckRuns = 10
+
+// assertNoFDLeak calls run leakCheckRuns times and fails t if this process
+// then holds more file descriptors than before. One warm-up call comes
+// first, since a process's first pipe also opens the runtime's poller.
+// Garbage collection is off meanwhile: a leaked *os.File's finalizer
+// closes it once it's collected, which would hide the leak.
+func assertNoFDLeak(t *testing.T, run func()) {
+	t.Helper()
+
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+
+	run()
+
+	before := openFDs(t)
+
+	for range leakCheckRuns {
+		run()
+	}
+
+	// Another test's background work may still be closing descriptors of
+	// its own, so a surplus only counts once it persists.
+	deadline := time.Now().Add(5 * time.Second)
+
+	for after := openFDs(t); after > before; after = openFDs(t) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d file descriptors open after %d failed starts, %d before", after, leakCheckRuns, before)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// openFDs counts the file descriptors this process has open.
+func openFDs(t *testing.T) int {
+	t.Helper()
+
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Fatalf("listing open file descriptors: %v", err)
+	}
+
+	return len(entries)
 }
 
 func TestStageSourceTar(t *testing.T) {

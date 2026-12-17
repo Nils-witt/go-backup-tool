@@ -16,8 +16,8 @@ func TestJobConfigCreateAndUpdate(t *testing.T) {
 
 	j := JobConfig{
 		Name: "db", Command: "dump", Key: "db-{time}.gpg", Recipients: []string{"me@example.com"}, Armor: true,
-		Targets:   []JobTarget{{Server: "nas", Bucket: "b", OnError: &JobTargetOnError{Command: "page", After: 2}}},
-		Interval:  "1h",
+		Targets:  []JobTarget{{Server: "nas", Bucket: "b", OnError: &JobTargetOnError{Command: "page", After: 2}}},
+		Interval: "1h", Disabled: true,
 		CreatedAt: now, CreatedBy: "erin", UpdatedAt: now, UpdatedBy: "erin",
 	}
 
@@ -25,12 +25,16 @@ func TestJobConfigCreateAndUpdate(t *testing.T) {
 		t.Fatalf("CreateJobConfig() error: %v", err)
 	}
 
+	if created, _, err := db.GetJobConfig(ctx, "db"); err != nil || !created.Disabled {
+		t.Errorf("GetJobConfig() after create = Disabled %v, err %v; want true", created.Disabled, err)
+	}
+
 	if err := db.CreateJobConfig(ctx, j); !errors.Is(err, ErrJobExists) {
 		t.Errorf("duplicate CreateJobConfig() error = %v, want ErrJobExists", err)
 	}
 
 	// Zero values must be written too, not skipped.
-	j.Armor, j.Interval, j.Targets = false, "", []JobTarget{{Server: "nas", Bucket: "c"}}
+	j.Armor, j.Interval, j.Targets, j.Disabled = false, "", []JobTarget{{Server: "nas", Bucket: "c"}}, false
 	j.FailureNotifications = []string{"ops"}
 	j.CreatedBy, j.UpdatedBy = "ignored", "frank"
 

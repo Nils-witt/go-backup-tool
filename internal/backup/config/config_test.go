@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1636,6 +1637,71 @@ func TestResolveJob(t *testing.T) {
 
 	if len(job.Targets) != 1 || job.Targets[0].Retention != 7*24*time.Hour || job.Targets[0].OnErrorCommand == nil {
 		t.Errorf("ResolveJob() targets = %+v", job.Targets)
+	}
+}
+
+func TestResolveJobDisabled(t *testing.T) {
+	t.Parallel()
+
+	local, err := ResolveServer(FileServer{Name: "nas", Type: "local", Path: "/mnt"})
+	if err != nil {
+		t.Fatalf("ResolveServer() error: %v", err)
+	}
+
+	cmd, err := ResolveCommand(FileCommand{ID: "page", Cmd: "echo page"})
+	if err != nil {
+		t.Fatalf("ResolveCommand() error: %v", err)
+	}
+
+	for _, disabled := range []bool{false, true} {
+		job, err := ResolveJob(FileJob{
+			Name: "db", Files: []FileJobFile{{Command: "page"}}, Recipients: []string{"me@example.com"},
+			Targets: []FileJobTarget{{Server: "nas", Bucket: "b"}}, Disabled: disabled,
+		}, notify.GPGSettings{Bin: "gpg"}, map[string]ResolvedServer{"nas": local}, map[string]Command{"page": cmd}, "primary")
+		if err != nil {
+			t.Fatalf("ResolveJob(disabled: %v) error: %v", disabled, err)
+		}
+
+		if job.Disabled != disabled {
+			t.Errorf("ResolveJob(disabled: %v) Disabled = %v", disabled, job.Disabled)
+		}
+	}
+}
+
+func TestParseFlagsFileJobDisabled(t *testing.T) {
+	t.Parallel()
+
+	path := writeConfigFile(t, `
+recipients: [me@example.com]
+servers:
+  - name: s
+    type: local
+    path: /mnt/backups
+targets: [{server: s, bucket: shared}]
+files: [{command: c}]
+
+commands:
+  - id: c
+    cmd: "echo c"
+
+jobs:
+  - name: on
+  - name: off
+    disabled: true
+`)
+
+	rc, err := ParseFlags([]string{"-config", path}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("ParseFlags() unexpected error: %v", err)
+	}
+
+	got := make(map[string]bool, len(rc.FileJobs))
+	for _, fj := range rc.FileJobs {
+		got[fj.Name] = fj.Disabled
+	}
+
+	if want := map[string]bool{"on": false, "off": true}; !maps.Equal(got, want) {
+		t.Errorf("disabled by job = %v, want %v", got, want)
 	}
 }
 

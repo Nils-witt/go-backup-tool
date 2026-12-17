@@ -437,6 +437,10 @@ jobs:
     recipients:
       - 0123456789ABCDEF0123456789ABCDEF01234567 # me@example.com
     # armor: false
+    # disabled: true stops the job from running on its own: it isn't
+    # scheduled (an on-change job's source isn't watched either), but it
+    # stays on the dashboard and can still be run from there by hand.
+    # disabled: false
     # gpg-bin: gpg
     # gpg-homedir: ""
     # failure-notifications (optional) names notifications (by id, as

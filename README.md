@@ -12,7 +12,7 @@ go-backup-tool runs a shell command, encrypts its output with GPG, and sends the
   - `remote`: uploads to another instance's receiver API. Each instance creates its own RSA key pair and UUID on first run and signs requests with it, so no shared secrets are needed. Per server, an https endpoint can trust a custom CA instead of the system roots, skip the hostname check, or ignore certificate errors altogether.
 - **Config file or dashboard**: by default, jobs, the servers they upload to, and their `on-error`/`on-recover` commands are defined in the config file and shown read-only in the web dashboard. With `webui.job-editing: true`, admins manage them in the dashboard instead, stored in the state database (off by default, since they run shell commands on the host); the config file must then leave them out. Creating, changing or deleting them, and adding GPG keys, needs a sign-in at the SSO provider within `webui.oidc.reauth-max-age` (15 minutes by default); otherwise the dashboard asks the admin to sign in again. Dashboard changes apply without a restart: a job picks up an edit from its next run on and is only rescheduled when its interval or start time changes.
 - **GPG keys**: the dashboard lists the public keys in the keyring jobs encrypt to, and admins can add ASCII-armored public keys there when `webui.job-editing` is on. Post-quantum keys with a Kyber (ML-KEM) encryption subkey work with GnuPG 2.5 or later, which the Docker image ships; an older `gpg` lists them as unable to encrypt, and the dashboard and a job's error say so.
-- **Scheduling**: jobs run once, or repeat on an `interval`, optionally anchored to a `start-time` (UTC). The last successful run is stored in the state database, so missed runs are caught up once on startup.
+- **Scheduling**: jobs run once, or repeat on an `interval`, optionally anchored to a `start-time` (UTC). The last successful run is stored in the state database, so missed runs are caught up once on startup. A job with `disabled: true` (or switched off in the dashboard's job editor) isn't scheduled at all: it stays on the dashboard and can still be run from there by hand.
 - **State database**: SQLite by default, in a file next to the config file, or PostgreSQL (`database: {type: postgres, ...}` in the config file, as a `dsn:` or as separate host/port/user/password/dbname/sslmode fields). go-backup-tool creates the tables on startup and refuses to start if PostgreSQL can't be reached. Nothing is migrated from an existing SQLite file.
 - **Retention**: objects older than a configured age (`7d`, `168h`, …) are deleted automatically, per server, target, or receiver. Only objects the tool wrote itself are ever deleted.
 - **Directory receivers** (`type: directory`): store the files on-change jobs send under the path they were sent with, adding a new version only when a file's content changed (`<path>.gbtv/<version>-<sha256>.gpg`). Retention combines two rules, `keep-versions` (the newest N) and `retention` (an age): a version is deleted only once no rule keeps it, and the newest version of a file is always kept. The dashboard lists every file's versions for download.
@@ -107,13 +107,14 @@ Only this instance's own jobs and receivers are exported, not the status other i
 | Metric | Labels | Meaning |
 |---|---|---|
 | `go_backup_tool_job_state` | `backup_job`, `kind` | Job state, as a code (below). |
+| `go_backup_tool_job_enabled` | `backup_job` | 1 when the job runs on its schedule, 0 when it's `disabled`. |
 | `go_backup_tool_job_last_start_timestamp_seconds` | `backup_job` | When the most recent run started. |
 | `go_backup_tool_job_last_end_timestamp_seconds` | `backup_job` | When the most recent finished run ended. |
 | `go_backup_tool_job_last_success_timestamp_seconds` | `backup_job` | When the most recent `ok` run ended. Tracked since this process started, not read from the state database; `incomplete` runs don't count. |
 | `go_backup_tool_job_last_duration_seconds` | `backup_job` | How long the most recent finished run took. |
 | `go_backup_tool_job_last_size_bytes` | `backup_job` | Encrypted size of the most recent run that reached at least one target. |
-| `go_backup_tool_job_next_run_timestamp_seconds` | `backup_job` | When the next run is scheduled. Repeating jobs only. |
-| `go_backup_tool_job_interval_seconds` | `backup_job` | The job's `interval`. Repeating jobs only. |
+| `go_backup_tool_job_next_run_timestamp_seconds` | `backup_job` | When the next run is scheduled. Repeating jobs that aren't disabled only. |
+| `go_backup_tool_job_interval_seconds` | `backup_job` | The job's `interval`. Repeating jobs that aren't disabled only, so a disabled job never counts as overdue. |
 | `go_backup_tool_target_state` | `backup_job`, `server`, `bucket`, `kind` | Target state, as a code. |
 | `go_backup_tool_receiver_state` | `receiver`, `kind` | Receiver state, as a code. |
 | `go_backup_tool_receiver_last_received_timestamp_seconds` | `receiver` | When the receiver last handled an upload. |
@@ -147,7 +148,7 @@ scrape_configs:
       - targets: ["backup.example.com"]
 ```
 
-[`docs/prometheus/alerts.yaml`](docs/prometheus/alerts.yaml) has alerting rules (failed or incomplete jobs, failed targets and receivers, stale receivers, backups older than twice their interval), and [`docs/grafana/go-backup-tool.json`](docs/grafana/go-backup-tool.json) is a Grafana (11 or later) dashboard.
+[`docs/prometheus/alerts.yaml`](docs/prometheus/alerts.yaml) has alerting rules (failed or incomplete jobs, unless they're disabled; failed targets and receivers, stale receivers, backups older than twice their interval), and [`docs/grafana/go-backup-tool.json`](docs/grafana/go-backup-tool.json) is a Grafana (11 or later) dashboard.
 
 ## Building
 

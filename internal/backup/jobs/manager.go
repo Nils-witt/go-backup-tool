@@ -312,9 +312,10 @@ func (m *Manager) readStoredLocked(ctx context.Context) {
 	}
 }
 
-// Start schedules every active job on m's runner, running them under ctx
-// (the process's lifetime): see pipeline.Runner.ScheduleLive. Jobs created
-// or rescheduled from then on are scheduled as they change.
+// Start schedules every active job that isn't disabled on m's runner,
+// running them under ctx (the process's lifetime): see
+// pipeline.Runner.ScheduleLive. Jobs created, rescheduled, enabled, or
+// disabled from then on are (un)scheduled as they change.
 func (m *Manager) Start(ctx context.Context) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -322,8 +323,14 @@ func (m *Manager) Start(ctx context.Context) {
 	m.runCtx = ctx
 
 	for _, name := range slices.Sorted(maps.Keys(m.jobs)) {
-		pipeline.WarnIfKeyWontChange(m.log, m.jobs[name])
-		m.scheduleLocked(m.jobs[name], false)
+		job := m.jobs[name]
+		if job.Disabled {
+			m.log.Info("job is disabled and won't run on its own", "job", name)
+			continue
+		}
+
+		pipeline.WarnIfKeyWontChange(m.log, job)
+		m.scheduleLocked(job, false)
 	}
 }
 
@@ -399,10 +406,13 @@ func (m *Manager) activateCommandLocked(id string) {
 }
 
 // activateJobLocked resolves stored job name and makes it active — in the
-// live job set and the status store, and (once started) scheduled — or
-// records why it doesn't resolve and deactivates it. An already-active job
-// is only rescheduled when its interval or start-time changed, as resumed
-// (see pipeline.Runner.ScheduleLive) unless fresh. m.mu must be held.
+// live job set and the status store, and (once started) scheduled unless
+// it's disabled — or records why it doesn't resolve and deactivates it. An
+// already-active job is only rescheduled when its interval or start-time
+// changed or it was just enabled, as resumed (see
+// pipeline.Runner.ScheduleLive) unless fresh. A disabled job stays active,
+// so it can still be run by hand, but its schedule ends (a run in flight
+// finishes). m.mu must be held.
 func (m *Manager) activateJobLocked(ctx context.Context, name string, fresh bool) {
 	job, err := config.ResolveJob(m.jobDefs[name], m.settings.GPG, m.servers, m.commands, m.settings.ServerName)
 	if err != nil {
@@ -432,7 +442,16 @@ func (m *Manager) activateJobLocked(ctx context.Context, name string, fresh bool
 		pipeline.SeedStatusFromState(ctx, m.db, []*config.Config{job}, m.status, m.log)
 	}
 
-	if m.runCtx != nil && !m.scheduledLocked(job) {
+	if m.runCtx == nil {
+		return
+	}
+
+	if job.Disabled {
+		m.unscheduleLocked(name)
+		return
+	}
+
+	if !m.scheduledLocked(job) {
 		// A moved source starts over with a full scan.
 		sourceMoved := m.schedules[name] != nil && m.schedules[name].source.Path != job.Source.Path
 		m.scheduleLocked(job, existed && !fresh && !sourceMoved)
@@ -509,13 +528,19 @@ func (m *Manager) scheduleLocked(job *config.Config, resumed bool) {
 	})
 }
 
-// deactivateJobLocked takes job name out of the live job set and the status
-// store and ends its schedule (a run in flight finishes). m.mu must be held.
-func (m *Manager) deactivateJobLocked(name string) {
+// unscheduleLocked ends job name's schedule, if it has one (a run in flight
+// finishes). m.mu must be held.
+func (m *Manager) unscheduleLocked(name string) {
 	if s := m.schedules[name]; s != nil {
 		s.cancel()
 		s.stopped = true
 	}
+}
+
+// deactivateJobLocked takes job name out of the live job set and the status
+// store and ends its schedule (a run in flight finishes). m.mu must be held.
+func (m *Manager) deactivateJobLocked(name string) {
+	m.unscheduleLocked(name)
 
 	if _, ok := m.jobs[name]; ok {
 		delete(m.jobs, name)

@@ -56,6 +56,13 @@ type FileJob struct {
 	// the settings package) to fire whenever this job's run ends in an error on any
 	// target — whether every target failed or just some. Optional.
 	FailureNotifications []string `yaml:"failure-notifications" json:"failure_notifications"`
+
+	// Disabled keeps the job from running on its own: it isn't scheduled,
+	// an on-change job's source isn't watched, and missed runs aren't
+	// caught up. It still shows on the dashboard and can be run by hand
+	// there, and uploads of earlier runs still outstanding are retried.
+	// Set at the config file's top level, it disables every job.
+	Disabled bool `yaml:"disabled" json:"disabled"`
 }
 
 // FileJobFile is one entry of a job's files:. Command names a top-level

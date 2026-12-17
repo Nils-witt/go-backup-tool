@@ -2704,6 +2704,9 @@ components:
         watching:
           type: boolean
           description: Whether an on-change job's source is watched for changes between scans.
+        disabled:
+          type: boolean
+          description: The job is disabled, so it isn't scheduled and next_run is unset. It can still be run by hand.
         interval:
           type: string
         state:
@@ -3540,6 +3543,11 @@ components:
           items:
             type: string
           description: Notification ids fired whenever a run fails on any target.
+        disabled:
+          type: boolean
+          description: >-
+            Keeps the job from running on its own: it isn't scheduled, and an
+            on-change job's source isn't watched. It can still be run by hand.
       required: [name, files, targets, recipients]
 
     JobConfig:

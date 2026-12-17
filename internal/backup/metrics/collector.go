@@ -41,6 +41,7 @@ type collector struct {
 	src Sources
 
 	jobState        *prometheus.Desc
+	jobEnabled      *prometheus.Desc
 	jobLastStart    *prometheus.Desc
 	jobLastEnd      *prometheus.Desc
 	jobLastSuccess  *prometheus.Desc
@@ -68,6 +69,8 @@ func newCollector(src Sources) *collector {
 		src: src,
 
 		jobState: newDesc("job_state", "Job state"+stateHelp, "backup_job", "kind"),
+		jobEnabled: newDesc("job_enabled",
+			"1 when the job runs on its own schedule, 0 when it's disabled and runs only when started by hand.", jobLabel...),
 		jobLastStart: newDesc("job_last_start_timestamp_seconds",
 			"When the job's most recent run started, as a Unix timestamp.", jobLabel...),
 		jobLastEnd: newDesc("job_last_end_timestamp_seconds",
@@ -80,9 +83,9 @@ func newCollector(src Sources) *collector {
 		jobLastSize: newDesc("job_last_size_bytes",
 			"Encrypted size of the job's most recent run that reached at least one target.", jobLabel...),
 		jobNextRun: newDesc("job_next_run_timestamp_seconds",
-			"When the job's next run is scheduled, as a Unix timestamp. Only for repeating jobs.", jobLabel...),
+			"When the job's next run is scheduled, as a Unix timestamp. Only for repeating jobs that aren't disabled.", jobLabel...),
 		jobInterval: newDesc("job_interval_seconds",
-			"The job's interval. Only for repeating jobs.", jobLabel...),
+			"The job's interval. Only for repeating jobs that aren't disabled.", jobLabel...),
 
 		targetState: newDesc("target_state", "Job target state"+stateHelp, "backup_job", "server", "bucket", "kind"),
 
@@ -105,7 +108,7 @@ func newDesc(name, help string, labels ...string) *prometheus.Desc {
 // Describe implements prometheus.Collector.
 func (c *collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{
-		c.jobState, c.jobLastStart, c.jobLastEnd, c.jobLastSuccess,
+		c.jobState, c.jobEnabled, c.jobLastStart, c.jobLastEnd, c.jobLastSuccess,
 		c.jobLastDuration, c.jobLastSize, c.jobNextRun, c.jobInterval,
 		c.targetState,
 		c.receiverState, c.receiverLastReceived, c.receiverStale, c.receiverStaleAfter,
@@ -131,11 +134,20 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 
 // collectJob sends j's metrics and its targets'. A value that was never
 // set (a timestamp, or the duration and size of a job that hasn't finished
-// a run) is left out rather than sent as 0.
+// a run) is left out rather than sent as 0. A disabled job has no interval
+// or next run, since it isn't expected to run: that keeps it out of alerts
+// on overdue backups.
 func (c *collector) collectJob(ch chan<- prometheus.Metric, j status.JobSnapshot) {
 	if code, ok := stateCode(j.State); ok {
 		gauge(ch, c.jobState, code, j.Name, j.Kind)
 	}
+
+	enabled := 1.0
+	if j.Disabled {
+		enabled = 0
+	}
+
+	gauge(ch, c.jobEnabled, enabled, j.Name)
 
 	timestamp(ch, c.jobLastStart, j.LastStart, j.Name)
 	timestamp(ch, c.jobLastEnd, j.LastEnd, j.Name)
@@ -151,7 +163,7 @@ func (c *collector) collectJob(ch chan<- prometheus.Metric, j status.JobSnapshot
 		gauge(ch, c.jobLastSize, float64(j.SizeBytes), j.Name)
 	}
 
-	if j.IntervalDuration > 0 {
+	if j.IntervalDuration > 0 && !j.Disabled {
 		gauge(ch, c.jobInterval, j.IntervalDuration.Seconds(), j.Name)
 		timestamp(ch, c.jobNextRun, j.NextRun, j.Name)
 	}
