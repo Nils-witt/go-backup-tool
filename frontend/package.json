@@ -16,20 +16,20 @@
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^9.6.0",
     "@mui/material": "^9.4.0",
-    "@sentry/react": "^11.26.0",
+    "@sentry/react": "^11.28.0",
     "oidc-client-ts": "^3.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-router-dom": "^7.18.7"
+    "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "oxlint": "^1.97.0",
-    "prettier": "3.10.2",
-    "typescript": "~7.0.2",
-    "vite": "^8.4.2"
+    "oxlint": "^1.98.0",
+    "prettier": "3.10.3",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.4"
   }
 }
