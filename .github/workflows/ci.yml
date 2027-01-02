@@ -166,7 +166,7 @@ jobs:
       # govet and gosec both run as part of golangci-lint (see .golangci.yml),
       # so there's no separate go vet step.
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           # Pinned so a new linter release can't break CI unannounced;
           # bump deliberately. (The pre-commit hook uses whatever
