@@ -64,8 +64,8 @@ jobs:
       - uses: ./.github/actions/stub-frontend
 
       # gosec runs in a container, so it can't share the runner's Go caches;
-      # point its module cache into the (mounted) workspace instead. The
-      # leading dot keeps it out of ./... .
+      # point its module cache into the (mounted) workspace instead. gosec
+      # walks dot-directories too, so the scan has to exclude it explicitly.
       - name: Cache gosec Go modules
         uses: actions/cache@v6
         with:
@@ -78,7 +78,7 @@ jobs:
         env:
           GOMODCACHE: /github/workspace/.gomodcache
         with:
-          args: -no-fail -fmt sarif -out gosec-results.sarif ./...
+          args: -no-fail -fmt sarif -out gosec-results.sarif -exclude-dir=.gomodcache ./...
 
       - name: Upload gosec results
         if: always()
